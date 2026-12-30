@@ -1,0 +1,40 @@
+# audiobookshelf for riscv64.
+# The client runtime is fetched prebuilt on the x86_64 CI runner
+# (arch-independent JS; see .github/workflows/audiobookshelf.yml).
+# The server is built natively here on RISE (tsc, pure JS).
+# libnusqlite3 is omitted: no riscv64 build exists, and the server
+# falls back to ASCII matching without it.
+FROM docker.io/library/alpine:3.24 AS build-server
+# alpine:3.24, not latest: its nodejs is 24. alpine:latest ships Node 26,
+# which dropped SlowBuffer (an old transitive dep still uses it). node:24-
+# alpine has no riscv64 variant, so apk nodejs on 3.24 is the Node 24 path.
+RUN apk add --no-cache nodejs npm python3 py3-setuptools make g++ git
+WORKDIR /app
+COPY src/package.json src/package-lock.json src/tsconfig.server.json src/index.js ./
+COPY src/server ./server
+RUN npm ci --include=dev --ignore-scripts && npm run build:server \
+    \
+    && npm ci --omit=dev
+
+FROM docker.io/library/alpine:3.24
+RUN apk add --no-cache nodejs ffmpeg tzdata tini \
+    && addgroup -g 1000 audiobookshelf \
+    && adduser -u 1000 -G audiobookshelf -D audiobookshelf
+WORKDIR /app
+ENV NODE_ENV=production \
+    PORT=80 \
+    CONFIG_PATH=/config \
+    METADATA_PATH=/metadata \
+    SOURCE=podman-riscv64 \
+    REACT_CLIENT_PATH=/app/client-react
+COPY --from=build-server /app/dist-server /app/dist-server
+COPY --from=build-server /app/node_modules /app/node_modules
+COPY --from=build-server /app/package.json /app/package.json
+COPY --from=build-server /app/index.js /app/index.js
+COPY client-react/ /app/client-react/
+RUN chmod -R a+rwX /app/client-react/.next \
+    && chown -R audiobookshelf:audiobookshelf /app
+USER audiobookshelf
+EXPOSE 80
+ENTRYPOINT ["tini", "--"]
+CMD ["node", "dist-server/index.js"]
