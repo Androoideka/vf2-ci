@@ -153,7 +153,7 @@ jobs:
       - name: Build image (native riscv64)
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
-        run: docker build --platform linux/riscv64 -t "$IMAGE:$TAG" "$CTX"
+        run: docker build --platform linux/riscv64 -f "$CTX/Containerfile" -t "$IMAGE:$TAG" "$CTX"
       - name: Smoke test
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
