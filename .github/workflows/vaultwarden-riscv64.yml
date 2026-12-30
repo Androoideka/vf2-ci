@@ -147,7 +147,7 @@ jobs:
           # /data. This checks the binary starts and serves HTTP; the
           # board's rootless podman volume mapping handles ownership
           # in production.
-          docker run -d --name vw-smoke --user 0:0 \
+          docker run -d --name vw-smoke --user 0:0 -e ROCKET_ADDRESS=0.0.0.0 \
             -p 127.0.0.1:18000:8000 -v vw-smoke-data:/data "$IMAGE:$TAG"
           ok=
           for _ in $(seq 1 30); do
