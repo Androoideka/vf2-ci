@@ -133,12 +133,27 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: vaultwarden-context-${{ needs.resolve.outputs.tag }}
-          path: build
+          path: ctx
+      - name: Locate build context
+        run: |
+          set -euo pipefail
+          # upload-artifact@v4 preserves the build/ prefix, so the
+          # context may land at ctx/ or ctx/build/ depending on layout.
+          if [ -f ctx/Containerfile ]; then
+            CTX=ctx
+          elif [ -f ctx/build/Containerfile ]; then
+            CTX=ctx/build
+          else
+            echo "::error::Containerfile not found after artifact download" >&2
+            find ctx -maxdepth 3 -print
+            exit 1
+          fi
+          echo "CTX=$CTX" >> "$GITHUB_ENV"
+          ls -l "$CTX" | head
       - name: Build image (native riscv64)
-        working-directory: build
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
-        run: docker build --platform linux/riscv64 -t "$IMAGE:$TAG" .
+        run: docker build --platform linux/riscv64 -t "$IMAGE:$TAG" "$CTX"
       - name: Smoke test
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
