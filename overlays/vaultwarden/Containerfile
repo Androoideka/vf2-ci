@@ -1,0 +1,13 @@
+# vaultwarden: static musl binary + web-vault on minimal alpine.
+# The binary is cross-compiled on an x86_64 GitHub runner
+# (see .github/workflows/vaultwarden-riscv64.yml); this assembly
+# runs natively on a RISE riscv64 runner.
+FROM alpine:latest
+RUN addgroup -g 1000 vaultwarden && adduser -u 1000 -G vaultwarden -D vaultwarden \
+    && mkdir -p /data && chown vaultwarden:vaultwarden /data
+COPY entry.sh /entry.sh
+COPY web-vault/ /web-vault/
+COPY vaultwarden /bin/vaultwarden
+RUN chmod +x /entry.sh /bin/vaultwarden
+USER vaultwarden
+ENTRYPOINT ["/entry.sh"]

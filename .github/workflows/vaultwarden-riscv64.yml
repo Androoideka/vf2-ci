@@ -1,0 +1,169 @@
+# Vaultwarden riscv64 image: x86_64 cross-compile + native assembly.
+#
+#   x86 job (ubuntu-24.04):         clone upstream @ tag, cross-compile
+#                                   the static musl binary (messense/
+#                                   rust-musl-cross:riscv64gc-musl),
+#                                   download the web-vault release.
+#   riscv job (ubuntu-24.04-riscv): assemble the alpine image natively
+#                                   (COPY only), smoke-test, push to GHCR.
+#
+# Schedule: Mon + Thu 04:17 UTC (twice-weekly poll; builds only on a
+# new upstream tag). workflow_dispatch takes explicit version/webvault
+# inputs for manual builds, pins, and rollbacks.
+name: vaultwarden-riscv64
+
+on:
+  schedule:
+    - cron: '17 4 * * 1,4'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Vaultwarden version (X.Y.Z, no v prefix). Empty = latest.
+        required: false
+        default: ''
+      webvault:
+        description: Web-vault version (X.Y.Z, no v prefix). Empty = latest.
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: vaultwarden-riscv64
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/androoideka/vaultwarden-riscv64
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      webvault: ${{ steps.resolve.outputs.webvault }}
+      skip: ${{ steps.exists.outputs.skip }}
+    steps:
+      - name: Resolve versions
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_WEBVAULT: ${{ inputs.webvault }}
+        run: |
+          set -euo pipefail
+          latest_tag() { # <repo-url> [prefix]
+            git ls-remote --tags --refs "$1" | awk -F/ 'NF == 3 {print $NF}' \
+              | sed "s/^${2:-}//" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1
+          }
+          TAG="${INPUT_VERSION:-$(latest_tag https://github.com/dani-garcia/vaultwarden.git)}"
+          WEBVAULT="${INPUT_WEBVAULT:-$(latest_tag https://github.com/dani-garcia/bw_web_builds.git v)}"
+          if [ -z "$TAG" ] || [ -z "$WEBVAULT" ]; then
+            echo "::error::could not resolve vaultwarden/web-vault tag" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "webvault=$WEBVAULT" >> "$GITHUB_OUTPUT"
+          echo "vaultwarden $TAG, web-vault $WEBVAULT"
+      - name: Skip if GHCR already has this tag
+        id: exists
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+          if docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "$IMAGE:$TAG already published — skipping"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-x86:
+    needs: resolve
+    if: needs.resolve.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: vf2-ci
+      - uses: actions/checkout@v4
+        with:
+          repository: dani-garcia/vaultwarden
+          ref: ${{ needs.resolve.outputs.tag }}
+          path: src
+          fetch-depth: 1
+      - name: Cross-compile riscv64 musl binary
+        run: |
+          docker run --rm -v "$PWD/src:/src" -w /src \
+            docker.io/messense/rust-musl-cross:riscv64gc-musl \
+            sh -c 'rustup target add riscv64gc-unknown-linux-musl \
+              && RUSTFLAGS="-C target-feature=+crt-static" \
+                 cargo build --locked --release --features sqlite'
+      - name: Assemble build context
+        env:
+          WEBVAULT: ${{ needs.resolve.outputs.webvault }}
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          install -m755 \
+            src/target/riscv64gc-unknown-linux-musl/release/vaultwarden \
+            build/vaultwarden
+          curl -fL "https://github.com/dani-garcia/bw_web_builds/releases/download/v$WEBVAULT/bw_web_v$WEBVAULT.tar.gz" \
+            -o build/bw-web.tgz
+          tar xzf build/bw-web.tgz -C build
+          rm -f build/bw-web.tgz
+          cp vf2-ci/overlays/vaultwarden/Containerfile \
+             vf2-ci/overlays/vaultwarden/entry.sh build/
+          ls -l build build/web-vault | head -20
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vaultwarden-context-${{ needs.resolve.outputs.tag }}
+          path: build/
+          retention-days: 1
+          if-no-files-found: error
+
+  build-riscv:
+    needs: [resolve, build-x86]
+    if: needs.resolve.outputs.skip != 'true'
+    runs-on: ubuntu-24.04-riscv
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vaultwarden-context-${{ needs.resolve.outputs.tag }}
+          path: build
+      - name: Build image (native riscv64)
+        working-directory: build
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: docker build --platform linux/riscv64 -t "$IMAGE:$TAG" .
+      - name: Smoke test
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # --user 0:0 for the smoke run only: a fresh named volume is
+          # root-owned, so the image's uid-1000 user could not write
+          # /data. This checks the binary starts and serves HTTP; the
+          # board's rootless podman volume mapping handles ownership
+          # in production.
+          docker run -d --name vw-smoke --user 0:0 \
+            -p 127.0.0.1:18000:8000 -v vw-smoke-data:/data "$IMAGE:$TAG"
+          ok=
+          for _ in $(seq 1 30); do
+            if curl -fsS --max-time 5 http://127.0.0.1:18000/ >/dev/null 2>&1; then
+              ok=1; break
+            fi
+            sleep 2
+          done
+          docker rm -f vw-smoke || true
+          docker volume rm vw-smoke-data || true
+          [ -n "$ok" ] || { echo "::error::vaultwarden did not serve HTTP in 60s" >&2; exit 1; }
+          echo "smoke ok"
+      - name: Push to GHCR
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+          docker push "$IMAGE:$TAG"
+          echo "Published $IMAGE:$TAG" >> "$GITHUB_STEP_SUMMARY"

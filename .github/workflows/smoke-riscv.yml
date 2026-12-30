@@ -1,0 +1,23 @@
+# Manual RISE smoke test: confirm the label, Docker daemon, and a
+# native riscv64 image build. Run from the Actions UI.
+name: smoke-riscv
+
+on:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04-riscv
+    steps:
+      - name: Runner facts
+        run: |
+          uname -m
+          gcc --version | head -1
+          docker version
+          podman --version || true
+      - name: Native Docker build
+        run: |
+          mkdir -p /tmp/smoke
+          printf 'FROM alpine:3.24\nRUN uname -m\n' > /tmp/smoke/Dockerfile
+          docker build -t smoke-riscv /tmp/smoke
+          docker run --rm smoke-riscv uname -m
