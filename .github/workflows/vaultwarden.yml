@@ -118,7 +118,7 @@ jobs:
           cp vf2-ci/overlays/vaultwarden/Containerfile \
              vf2-ci/overlays/vaultwarden/entry.sh build/
           ls -l build build/web-vault | head -20
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vaultwarden-context-${{ needs.resolve.outputs.tag }}
           path: build/
@@ -130,30 +130,15 @@ jobs:
     if: needs.resolve.outputs.skip != 'true'
     runs-on: ubuntu-24.04-riscv
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: vaultwarden-context-${{ needs.resolve.outputs.tag }}
-          path: ctx
-      - name: Locate build context
-        run: |
-          set -euo pipefail
-          # upload-artifact@v4 preserves the build/ prefix, so the
-          # context may land at ctx/ or ctx/build/ depending on layout.
-          if [ -f ctx/Containerfile ]; then
-            CTX=ctx
-          elif [ -f ctx/build/Containerfile ]; then
-            CTX=ctx/build
-          else
-            echo "::error::Containerfile not found after artifact download" >&2
-            find ctx -maxdepth 3 -print
-            exit 1
-          fi
-          echo "CTX=$CTX" >> "$GITHUB_ENV"
-          ls -l "$CTX" | head
+          path: build
       - name: Build image (native riscv64)
+        working-directory: build
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
-        run: docker build --platform linux/riscv64 -f "$CTX/Containerfile" -t "$IMAGE:$TAG" "$CTX"
+        run: docker build --platform linux/riscv64 -f Containerfile -t "$IMAGE:$TAG" .
       - name: Smoke test
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
