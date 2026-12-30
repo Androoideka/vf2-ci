@@ -8,7 +8,7 @@ a human pulls a published image and installs it on the board.
 
 ## How it works
 
-Each service has one workflow in `.github/workflows/<svc>-riscv64.yml`:
+Each service has one workflow in `<svc>.yml`:
 
 1. **Schedule poll** (twice weekly, staggered weekdays) or
    `workflow_dispatch` with an explicit version.

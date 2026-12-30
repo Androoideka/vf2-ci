@@ -10,7 +10,7 @@
 # Schedule: Mon + Thu 04:17 UTC (twice-weekly poll; builds only on a
 # new upstream tag). workflow_dispatch takes explicit version/webvault
 # inputs for manual builds, pins, and rollbacks.
-name: vaultwarden-riscv64
+name: vaultwarden
 
 on:
   schedule:
