@@ -41,7 +41,11 @@ COPY --from=build-server /app/node_modules /app/node_modules
 COPY --from=build-server /app/package.json /app/package.json
 COPY --from=build-server /app/index.js /app/index.js
 COPY client-react/ /app/client-react/
-RUN chmod -R a+rwX /app/client-react/.next \
+# The fetched runtime does not always ship .next (3.0.0 did,
+# 3.0.1 does not), so chmod any .next found, wherever nested,
+# instead of assuming /app/client-react/.next; the chown below
+# is what actually makes the runtime user able to write under /app.
+RUN find /app/client-react -type d -name .next -exec chmod -R a+rwX {} + \
     && chown -R audiobookshelf:audiobookshelf /app
 USER audiobookshelf
 EXPOSE 80

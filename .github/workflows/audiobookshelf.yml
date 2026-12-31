@@ -116,6 +116,8 @@ jobs:
           cp -a src/client-react build/client-react
           cp vf2-ci/overlays/audiobookshelf/Containerfile build/
           ls -l build | head -20
+          # What the fetch actually produced (e.g. .next present?):
+          find build/client-react -maxdepth 2 | head -50
       - uses: actions/upload-artifact@v7
         with:
           name: audiobookshelf-context-${{ needs.resolve.outputs.tag }}
