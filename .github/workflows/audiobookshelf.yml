@@ -113,11 +113,12 @@ jobs:
           # out separately; .git / node_modules are not build inputs.
           tar -C src --exclude=.git --exclude=node_modules --exclude=client-react \
             -cf - . | tar -C build/src -xf -
-          cp -a src/client-react build/client-react
+          # Ship client-react as a tarball: it contains .next, and
+          # upload-artifact's glob drops dotfiles. tar preserves them.
+          tar -czf build/client-react.tar.gz -C src/client-react .
+          find src/client-react -maxdepth 2 | head -50
           cp vf2-ci/overlays/audiobookshelf/Containerfile build/
           ls -l build | head -20
-          # What the fetch actually produced (e.g. .next present?):
-          find build/client-react -maxdepth 2 | head -50
       - uses: actions/upload-artifact@v7
         with:
           name: audiobookshelf-context-${{ needs.resolve.outputs.tag }}
@@ -134,6 +135,18 @@ jobs:
         with:
           name: audiobookshelf-context-${{ needs.resolve.outputs.tag }}
           path: build
+      - name: Unpack client runtime
+        run: |
+          set -euo pipefail
+          mkdir -p build/client-react
+          tar -xzf build/client-react.tar.gz -C build/client-react
+          rm build/client-react.tar.gz
+          # The fetch script asserts these on the x86 job; fail here
+          # with a clear message if the transfer lost them.
+          test -f build/client-react/.next/BUILD_ID || {
+            echo "::error::client-react/.next missing after artifact download" >&2; exit 1; }
+          test -f build/client-react/node_modules/next/package.json || {
+            echo "::error::client-react/node_modules/next missing after artifact download" >&2; exit 1; }
       - name: Build image (native riscv64)
         working-directory: build
         env:
