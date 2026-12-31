@@ -1,0 +1,64 @@
+# Karakeep JS artifacts — built on the x86_64 HOST, copied into the
+# riscv64 image (see Containerfile, assembled in the riscv CI job).
+#
+# Why the host: Next 16's build needs @next/swc. There is no riscv64
+# prebuild, and the WASM fallback that Next 16.4.1 ships
+# (@next/swc-wasm-nodejs) crashes V8's WASM engine on the board's
+# T-Head C920: transformSync dies with SIGILL (exit 132), reproduced
+# in isolation under node 24.18.1 AND 26.5.1, with and without
+# --no-turbofan, --jitless, --no-wasm-async-compilation. @swc/wasm
+# (upstream swc's wasm build) runs fine, so it is specific to the
+# next-swc module (open V8 riscv64 bug, no flag-level workaround
+# found 2026-10-15). The JS artifacts are architecture-independent,
+# so building them with the native x64 @next/swc is safe: the
+# riscv64 image only ever runs the output.
+#
+# Manifest seds (same as the riscv job's native build, so both trees
+# resolve identically):
+#   - @sentry/cli allowBuilds -> false: no riscv64 binary (the host
+#     build doesn't need it, but keeping the manifests in sync means
+#     one lockfile state for both sides)
+#   - @swc/wasm root devDep: @swc/core's postinstall WASM fallback is
+#     broken (EEXIST bug); on x64 the native binding wins anyway
+#
+# No sharp override needed as of v0.34.1: the app depends on sharp
+# ^0.35.5 directly, which ships a glibc-riscv64 prebuild
+# (@img/sharp-linux-riscv64 + bundled libvips) for the board and a
+# musl-x64 prebuild for this host build. (v0.33.x needed an override
+# to 0.34.5 because 0.33.x is prebuild-only without a riscv64 entry;
+# 0.35.x dropped the source-build fallback entirely — sharp can no
+# longer be source-built at all, which is also why the runtime image
+# must be glibc.)
+#
+# The workers `pnpm deploy` deliberately does NOT happen here: the
+# deployed tree would contain x64 re2/better-sqlite3 .node files.
+# The riscv job runs the deploy instead (native tree, riscv64 .node by
+# default); the host only ships the tsdown output (dist/).
+FROM alpine:3.24
+
+RUN apk add --no-cache nodejs npm python3 make g++ linux-headers \
+    && npm install -g pnpm@11.28.9
+
+WORKDIR /src
+COPY . .
+
+# @swc/wasm version is read from the lockfile, not pinned: it tracks
+# @swc/core's version (the two are released in lockstep), and the
+# riscv job derives it the same way, so a @swc/core bump upstream
+# does not silently leave a stale pin in one tree only.
+RUN SWC_VERSION="$(sed -n "s/^  '@swc\/core@\([0-9][0-9.]*\)':.*/\1/p" pnpm-lock.yaml | head -1)" \
+    && [ -n "$SWC_VERSION" ] || { echo "could not find @swc/core version in pnpm-lock.yaml" >&2; exit 1; } \
+    && sed -i 's/"@sentry\/cli": true/"@sentry\/cli": false/' pnpm-workspace.yaml \
+    && sed -i "s/\"devDependencies\": {/\"devDependencies\": {\n    \"@swc\/wasm\": \"$SWC_VERSION\",/" package.json \
+    && pnpm install \
+    && cd apps/web \
+    && pnpm exec next build --experimental-build-mode compile \
+    && cd /src/apps/workers \
+    && pnpm --config.verify-deps-before-run=false build
+
+# artifact layout (consumed by the assembly Containerfile)
+RUN mkdir -p /out \
+    && cp -r apps/web/.next/standalone /out/web-standalone \
+    && cp -r apps/web/.next/static /out/web-static \
+    && cp -r apps/web/public /out/web-public \
+    && cp -r apps/workers/dist /out/workers-dist

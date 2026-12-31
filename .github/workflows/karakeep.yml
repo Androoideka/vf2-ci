@@ -1,0 +1,395 @@
+# Karakeep riscv64 image: x86_64 JS artifacts + monolith cross-compile,
+# native riscv64 build, assembly.
+#
+#   x86 job (ubuntu-24.04):         clone upstream @ tag, build the JS
+#                                   artifacts (Containerfile.artifacts:
+#                                   pnpm install + next build + workers
+#                                   tsdown — native @next/swc, no
+#                                   riscv64 prebuild; the WASM fallback
+#                                   SIGILLs V8 on the C920), and
+#                                   cross-compile monolith
+#                                   (cargo-zigbuild, dynamic glibc).
+#   riscv job (ubuntu-24.04-riscv): native pnpm install (source builds
+#                                   of better-sqlite3/re2/@parcel/watcher;
+#                                   sharp/esbuild are glibc-riscv64
+#                                   prebuilds), workers pnpm deploy,
+#                                   esbuild db-migrations bundle, native
+#                                   module extraction, then assembly
+#                                   (Containerfile: COPY + .node swap),
+#                                   smoke-test, push to GHCR.
+#
+# The riscv native phase and assembly share one job: the native
+# outputs (workers deploy tree, native modules) are too large to
+# round-trip through upload-artifact, and a failed assembly reruns
+# them anyway. No third job.
+#
+# Fedora base: ghcr.io/androoideka/fedora45-riscv64-base:20261022
+# (fedora-base.yml mirror; Fedora publishes riscv64 containers only
+# as OCI tarballs). :latest does not exist on GHCR — the 20261022
+# tag is the immutable one.
+#
+# Manifest seds (@sentry/cli allowBuilds -> false, @swc/wasm root
+# devDep) are applied in both build jobs, with @swc/wasm derived
+# from @swc/core's version in pnpm-lock.yaml in both places — the
+# two are released in lockstep, so deriving avoids a stale pin
+# when upstream bumps @swc/core.
+#
+# Schedule: Sun + Wed 04:35 UTC (twice-weekly poll, staggered
+# against vaultwarden's Mon + Thu 04:17, audiobookshelf's
+# Tue + Fri 04:23 and pocketid's Wed + Sat 04:29; builds only on
+# a new upstream tag). workflow_dispatch takes an explicit version
+# for manual builds, pins, and rollbacks, and a monolith version
+# (default 2.12.0 — independent of the karakeep tag).
+# Upstream tags carry a v prefix (vX.Y.Z); the image tag keeps it:
+# ghcr.io/androoideka/karakeep-riscv64:vX.Y.Z.
+name: karakeep
+
+on:
+  schedule:
+    - cron: '35 4 * * 0,3'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Karakeep version (X.Y.Z or vX.Y.Z). Empty = latest.'
+        required: false
+        default: ''
+      monolith:
+        description: 'Monolith version (X.Y.Z). Empty = 2.12.0.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: karakeep-riscv64
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/androoideka/karakeep-riscv64
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      monolith: ${{ steps.resolve.outputs.monolith }}
+      skip: ${{ steps.exists.outputs.skip }}
+    steps:
+      - name: Resolve versions
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_MONOLITH: ${{ inputs.monolith }}
+        run: |
+          set -euo pipefail
+          latest_tag() { # highest vX.Y.Z upstream tag
+            git ls-remote --tags --refs https://github.com/karakeep-app/karakeep.git \
+              | awk -F/ 'NF == 3 {print $NF}' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1
+          }
+          case "$INPUT_VERSION" in
+            '')     TAG="$(latest_tag)" ;;
+            v*)     TAG="$INPUT_VERSION" ;;
+            *)      TAG="v$INPUT_VERSION" ;;
+          esac
+          if ! [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::could not resolve karakeep tag (got '$TAG')" >&2
+            exit 1
+          fi
+          MONOLITH="${INPUT_MONOLITH:-2.12.0}"
+          if ! [[ "$MONOLITH" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::invalid monolith version (got '$MONOLITH')" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "monolith=$MONOLITH" >> "$GITHUB_OUTPUT"
+          echo "karakeep $TAG, monolith $MONOLITH"
+      - name: Skip if GHCR already has this tag
+        id: exists
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+          if docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "$IMAGE:$TAG already published — skipping"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-x86:
+    needs: resolve
+    if: needs.resolve.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          path: vf2-ci
+      - uses: actions/checkout@v7
+        with:
+          repository: karakeep-app/karakeep
+          ref: ${{ needs.resolve.outputs.tag }}
+          path: src
+          fetch-depth: 1
+      - name: Build JS artifacts (x86_64)
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Containerfile.artifacts applies the manifest seds itself
+          # (including the lockfile-derived @swc/wasm version) and
+          # produces /out/{web-standalone,web-static,web-public,
+          # workers-dist}. Ship it as a tarball: the standalone tree
+          # contains .next dotfiles, which upload-artifact drops.
+          docker build --platform linux/amd64 \
+            -t "localhost/karakeep-artifacts:$TAG" \
+            -f vf2-ci/overlays/karakeep/Containerfile.artifacts src
+          mkdir -p build
+          docker run --rm "localhost/karakeep-artifacts:$TAG" \
+            sh -c 'tar -czf - -C /out .' > build/karakeep-artifacts.tar.gz
+          # Verify the tarball before handing it to the riscv job.
+          mkdir -p check
+          tar -xzf build/karakeep-artifacts.tar.gz -C check
+          [ -f check/web-standalone/apps/web/server.js ] || {
+            echo "::error::artifacts tarball missing web-standalone/apps/web/server.js" >&2; exit 1; }
+          [ -d check/web-static ] || {
+            echo "::error::artifacts tarball missing web-static" >&2; exit 1; }
+          [ -d check/web-public ] || {
+            echo "::error::artifacts tarball missing web-public" >&2; exit 1; }
+          [ -f check/workers-dist/index.js ] || {
+            echo "::error::artifacts tarball missing workers-dist/index.js" >&2; exit 1; }
+          rm -rf check
+      - name: Cross-compile monolith (riscv64 glibc)
+        env:
+          MONOLITH: ${{ needs.resolve.outputs.monolith }}
+        run: |
+          set -euo pipefail
+          # monolith is a separate project (github.com/Y2Z/monolith,
+          # crates.io). Pure Rust + rustls, so cargo-zigbuild's
+          # bundled glibc sysroot is the whole story; the result is
+          # a dynamic glibc binary linked against zig's glibc
+          # (~2.38), forward-compatible with Fedora 45's.
+          # crates.io 403s without a User-Agent.
+          mkdir -p monolith-src
+          curl --retry 3 --retry-delay 15 -fsSL -A 'vf2-ci' \
+            "https://crates.io/api/v1/crates/monolith/$MONOLITH/download" \
+            -o monolith-src/monolith.crate
+          tar -xzf monolith-src/monolith.crate -C monolith-src
+          docker run --rm -v "$PWD/monolith-src:/io" \
+            docker.io/messense/cargo-zigbuild:0.24 \
+            sh -c "rustup target add riscv64gc-unknown-linux-gnu && cd /io/monolith-$MONOLITH && cargo zigbuild --locked --release --target riscv64gc-unknown-linux-gnu"
+          install -m755 \
+            "monolith-src/monolith-$MONOLITH/target/riscv64gc-unknown-linux-gnu/release/monolith" \
+            build/monolith
+          [ -x build/monolith ] || {
+            echo "::error::monolith cross-compile produced no binary" >&2; exit 1; }
+      - name: Assemble build context
+        run: |
+          set -euo pipefail
+          cp vf2-ci/overlays/karakeep/Containerfile \
+             vf2-ci/overlays/karakeep/entry.sh build/
+          ls -lh build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: karakeep-context-${{ needs.resolve.outputs.tag }}
+          path: build/
+          retention-days: 1
+          if-no-files-found: error
+
+  build-riscv:
+    needs: [resolve, build-x86]
+    if: needs.resolve.outputs.skip != 'true'
+    runs-on: ubuntu-24.04-riscv
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          path: vf2-ci
+      - uses: actions/checkout@v7
+        with:
+          repository: karakeep-app/karakeep
+          ref: ${{ needs.resolve.outputs.tag }}
+          path: src
+          fetch-depth: 1
+      - uses: actions/download-artifact@v8
+        with:
+          name: karakeep-context-${{ needs.resolve.outputs.tag }}
+          path: build
+      - name: Unpack x86 artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p build/artifacts/monolith/bin
+          tar -xzf build/karakeep-artifacts.tar.gz -C build/artifacts
+          rm build/karakeep-artifacts.tar.gz
+          install -m755 build/monolith build/artifacts/monolith/bin/monolith
+          rm build/monolith
+          [ -f build/artifacts/web-standalone/apps/web/server.js ] || {
+            echo "::error::web-standalone missing after artifact download" >&2; exit 1; }
+          [ -f build/artifacts/workers-dist/index.js ] || {
+            echo "::error::workers-dist missing after artifact download" >&2; exit 1; }
+      - name: Apply riscv manifest deltas
+        run: |
+          set -euo pipefail
+          # Same two deltas as Containerfile.artifacts, applied to
+          # this job's own checkout: both trees must resolve the
+          # same versions. @swc/wasm derived from @swc/core in
+          # pnpm-lock.yaml (lockstep releases), not pinned.
+          SWC_VERSION="$(sed -n "s/^  '@swc\/core@\([0-9][0-9.]*\)':.*/\1/p" src/pnpm-lock.yaml | head -1)"
+          [ -n "$SWC_VERSION" ] || {
+            echo "::error::could not find @swc/core version in src/pnpm-lock.yaml" >&2; exit 1; }
+          echo "@swc/wasm version: $SWC_VERSION"
+          sed -i 's/"@sentry\/cli": true/"@sentry\/cli": false/' src/pnpm-workspace.yaml
+          sed -i "s/\"devDependencies\": {/\"devDependencies\": {\n    \"@swc\/wasm\": \"$SWC_VERSION\",/" src/package.json
+          grep -q '"@sentry/cli": false' src/pnpm-workspace.yaml || {
+            echo "::error::@sentry/cli sed did not apply" >&2; exit 1; }
+          grep -q "\"@swc/wasm\": \"$SWC_VERSION\"" src/package.json || {
+            echo "::error::@swc/wasm sed did not apply" >&2; exit 1; }
+          cp vf2-ci/overlays/karakeep/extract-native-modules.mjs src/
+      - name: Build native base image
+        run: |
+          set -euo pipefail
+          # Fedora 45 riscv64 base + nodejs24 + build tools + pnpm.
+          # Always built fresh: no stale-toolchain risk from a
+          # previous pipeline generation.
+          docker build -t localhost/karakeep-base \
+            -f vf2-ci/overlays/karakeep/Containerfile.base src
+      - name: Native build (riscv64)
+        run: |
+          set -euo pipefail
+          # The only riscv64 compilation left: pnpm install (source
+          # builds of better-sqlite3/re2/@parcel/watcher; sharp and
+          # esbuild are glibc-riscv64 prebuilds), workers pnpm
+          # deploy, esbuild db-migrations bundle, native-module
+          # extraction. --no-turbofan on every node call: V8 13.6
+          # segfaults on riscv64 when TurboFan compiles hot code.
+          # NODE_OPTIONS raises the V8 heap: pnpm's resolve pass for
+          # this 1750+ package workspace exceeds the default.
+          mkdir -p build/artifacts/native-modules \
+                   build/artifacts/db-migrations \
+                   build/artifacts/workers
+          docker run --rm \
+            -v "$PWD/src:/app" -w /app \
+            -v "$PWD/build/artifacts/native-modules:/out/native-modules" \
+            -v "$PWD/build/artifacts/db-migrations:/out/db-migrations" \
+            -v "$PWD/build/artifacts/workers:/out/workers" \
+            -e NODE_OPTIONS=--max-old-space-size=4096 \
+            localhost/karakeep-base \
+            sh -c '
+              set -e
+              PNPM_JS=$(readlink -f "$(command -v pnpm)")
+              node --no-turbofan "$PNPM_JS" install
+              # better-sqlite3 13.x dropped its install script
+              # (12.x ran prebuild-install || node-gyp rebuild), so
+              # pnpm install only extracts it. No riscv64 prebuild
+              # exists, so build it here.
+              if [ ! -f /app/node_modules/better-sqlite3/build/Release/better_sqlite3.node ]; then
+                cd /app/node_modules/better-sqlite3
+                node --no-turbofan /app/node_modules/node-gyp/bin/node-gyp.js rebuild --release
+                cd /app
+              fi
+              # workers: reify the production tree natively (riscv64
+              # re2 / better-sqlite3 .node); the x86-built dist/ is
+              # overlaid later by the assembly image. Deploy to a
+              # container-local path first: the legacy deploy
+              # implementation rmdirs its target, and that cannot
+              # be a bind-mount point (EBUSY).
+              cd /app
+              node --no-turbofan "$PNPM_JS" deploy \
+                --node-linker=isolated --legacy --filter @karakeep/workers --prod /tmp/workers-deploy
+              cp -a /tmp/workers-deploy/. /out/workers/
+              # db migrations: esbuild bundle of migrate.ts (~0.5 s).
+              # better-sqlite3 stays external: its binding.js has no
+              # riscv64 prebuild, so it loads
+              # build/Release/better_sqlite3.node (the source build
+              # above) by relative path. Copy only the runtime
+              # files (~2 MB; the full tree is 69 MB of prebuilds
+              # and sources for other platforms).
+              # (Replaces ncc: its webpack build defaults to the md4
+              # hash, which OpenSSL 3 removed, so webpack falls
+              # back to a Wasm hash, and V8 on riscv64 caps live
+              # Wasm memories — the build died in
+              # WebAssembly.Instance(): Out of memory. esbuild: no
+              # Wasm.)
+              cd /app/packages/db
+              ESBUILD=/app/node_modules/@esbuild/linux-riscv64/bin/esbuild
+              [ -x "$ESBUILD" ] || { echo "esbuild riscv64 binary missing: $ESBUILD" >&2; exit 1; }
+              "$ESBUILD" migrate.ts --bundle --platform=node --format=cjs \
+                --external:better-sqlite3 --outfile=/out/db-migrations/index.js
+              cp -R drizzle /out/db-migrations
+              BSQL_DIR=/out/db-migrations/node_modules/better-sqlite3
+              mkdir -p "$BSQL_DIR/build/Release"
+              cp -a /app/node_modules/better-sqlite3/package.json /app/node_modules/better-sqlite3/lib "$BSQL_DIR/"
+              cp -a /app/node_modules/better-sqlite3/build/Release/better_sqlite3.node "$BSQL_DIR/build/Release/"
+              # fail fast if the runtime layout is wrong (the binding must load)
+              node --no-turbofan -e "require(\"/out/db-migrations/node_modules/better-sqlite3\")"
+              # native modules for the standalone tree swap
+              cd /app
+              node extract-native-modules.mjs /out/native-modules
+            '
+          [ -f build/artifacts/db-migrations/index.js ] || {
+            echo "::error::db-migrations bundle missing" >&2; exit 1; }
+          [ -d build/artifacts/workers ] || {
+            echo "::error::workers deploy tree missing" >&2; exit 1; }
+          [ -d build/artifacts/native-modules ] || {
+            echo "::error::native-modules extraction missing" >&2; exit 1; }
+      - name: Build image (native riscv64)
+        working-directory: build
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The assembly Containerfile only needs artifacts/,
+          # entry.sh and itself; exclude the rest of the context
+          # (the staging checkout lives outside build/, but keep
+          # this explicit like the old board-deploy.sh).
+          printf '*\n!artifacts\n!artifacts/**\n!entry.sh\n!Containerfile\n' > .dockerignore
+          docker build --platform linux/riscv64 -f Containerfile -t "$IMAGE:$TAG" .
+      - name: Smoke test
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # --user 0:0 for the smoke run only: a fresh named volume
+          # is root-owned, so the image's uid-1000 user could not
+          # write /data. This checks migrations run and the web
+          # app serves /api/health; the board's keep-id quadlet
+          # handles ownership in production. NEXTAUTH_SECRET is
+          # throwaway; OIDC vars are not needed for the health
+          # endpoint.
+          docker run -d --name kk-smoke --user 0:0 \
+            -e NEXTAUTH_SECRET=smoke-test-nextauth-secret-0123456789abcdef \
+            -e NEXTAUTH_URL=http://127.0.0.1:18030 \
+            -p 127.0.0.1:18030:3000 \
+            -v kk-smoke-data:/data \
+            "$IMAGE:$TAG"
+          ok=
+          for _ in $(seq 1 90); do
+            if curl -fsS --max-time 5 http://127.0.0.1:18030/api/health >/dev/null 2>&1; then
+              ok=1; break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' kk-smoke 2>/dev/null || echo false)" != "true" ]; then
+              echo "::error::kk-smoke exited before serving /api/health" >&2
+              docker logs kk-smoke >&2 || true
+              break
+            fi
+            sleep 2
+          done
+          docker rm -f kk-smoke || true
+          docker volume rm kk-smoke-data || true
+          [ -n "$ok" ] || { echo "::error::karakeep did not serve /api/health in 180s" >&2; exit 1; }
+          echo "smoke ok"
+      - name: Push to GHCR
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+          docker push "$IMAGE:$TAG"
+          echo "Published $IMAGE:$TAG" >> "$GITHUB_STEP_SUMMARY"

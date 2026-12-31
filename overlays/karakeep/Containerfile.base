@@ -1,0 +1,26 @@
+# Base image for the riscv64-NATIVE build stage
+# (karakeep.yml build-riscv job): pnpm install with source builds of the native
+# modules (better-sqlite3, re2, @parcel/watcher — no riscv64 prebuild
+# in any libc), sharp 0.35.5 as a glibc-riscv64 prebuild (no compile),
+# esbuild (riscv64 prebuild) for the db-migrations bundle, native-module extraction, the
+# workers pnpm deploy. Not part of the final image — the final image
+# is the pure-assembly Containerfile. (monolith is host-cross-compiled
+# via the messense/cargo-zigbuild container — see setup.sh.)
+#
+# nodejs24 = 24.4.1 (Fedora's riscv64 build; upstream pins node 24 via
+# .nvmrc).
+#
+# On F44 riscv64, nodejs24 ships only /usr/bin/node-24, and the
+# nodejs24-npm-bin package (which on other arches provides /usr/bin/node
+# and /usr/bin/npm) is absent from the riscv64 repo. Reproduce what it
+# would have provided: a plain `node` symlink (entry.sh and the
+# native build all call bare `node`) and an npm symlink straight to the
+# JS CLI (the /usr/lib/node_modules_24/npm/bin/npm bash wrapper assumes a
+# stock npm layout and fails under Fedora's split packaging).
+FROM ghcr.io/androoideka/fedora45-riscv64-base:20261022
+
+RUN dnf -y install --nodocs nodejs24 nodejs24-npm gcc-c++ make python3 \
+    && dnf clean all \
+    && ln -sf node-24 /usr/bin/node \
+    && ln -sf ../lib/node_modules_24/npm/bin/npm-cli.js /usr/bin/npm \
+    && npm install -g pnpm@11.28.9

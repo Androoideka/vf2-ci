@@ -1,0 +1,100 @@
+# Karakeep AIO for riscv64 — assembled on the RISE riscv64 CI runner
+# from prebuilt parts (see .github/workflows/karakeep.yml).
+#
+# Sources, each built where its CPU is best:
+#   /artifacts/web-standalone, web-static, web-public, workers-dist
+#     -> x86_64 HOST (Containerfile.artifacts). Next 16's build needs
+#        @next/swc; no riscv64 prebuild exists and the WASM fallback
+#        SIGILLs V8 on the board's C920 (see Containerfile.artifacts).
+#        The output is plain JS — architecture-independent.
+#   /artifacts/workers  -> riscv CI job: pnpm deploy of the
+#        workers package over the host's dist/, so the production
+#        node_modules carries riscv64 re2/better-sqlite3 .node files.
+#   /artifacts/native-modules -> riscv CI job, riscv64-native pnpm install:
+#        better-sqlite3, re2, @parcel/watcher (source builds — no
+#        riscv64 prebuild in any libc), esbuild + @esbuild/linux-riscv64
+#        (prebuild), sharp 0.35.5 (@img/sharp-linux-riscv64 + bundled
+#        libvips prebuild — glibc only: there is no musl-riscv64
+#        prebuild and 0.35.x has no source-build fallback, which is why
+#        this image must be glibc). Swapped into the standalone tree
+#        below.
+#   /artifacts/db-migrations -> riscv CI job, esbuild bundle of packages/db
+#        migrate.ts (better-sqlite3 runtime files copied in, riscv64 .node).
+#   /artifacts/monolith -> x86_64 HOST, cargo-zigbuild cross-compile
+#        (no riscv64 release binary exists; zig links a dynamic glibc
+#        binary against its bundled glibc ~2.38 — the Fedora 45
+#        runtime glibc is forward-compatible).
+#
+# The image itself runs no JS at build time — only dnf + COPY + file
+# swaps — so V8 codegen bugs on this CPU cannot bite the build.
+#
+# Runtime tools: yt-dlp/ffmpeg-free/ghostscript/graphicsmagick from the
+# Fedora 45 riscv64 repo. No full ffmpeg for riscv64 (RPM Fusion does
+# not build the arch): ffmpeg-free is codec-limited, which covers
+# yt-dlp's default -c copy merge and native-aac audio extraction; the
+# app never calls ffmpeg directly (CRAWLER_VIDEO_DOWNLOAD is off by
+# default). See karakeep/fedora-case.md.
+FROM ghcr.io/androoideka/fedora45-riscv64-base:20261022
+
+RUN dnf -y install --nodocs \
+      nodejs24 ffmpeg-free ghostscript graphicsmagick \
+      yt-dlp sqlite dumb-init curl \
+    && dnf clean all \
+    && groupadd -g 1000 user \
+    && useradd -u 1000 -g user -M user
+
+ENV NEXT_TELEMETRY_DISABLED=1
+# workers depend on patchright (a playwright fork) for browser crawling;
+# no browser is installed in this image (plain-HTTP crawl fallback).
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+# yt-dlp >= 2025.x needs a JS runtime for YouTube format extraction
+# (upstream #2758); node is present in this image.
+RUN echo "--js-runtimes node" > /etc/yt-dlp.conf
+
+# runtime layout (mirrors the upstream AIO image)
+COPY artifacts/web-standalone/ /app-runtime/
+COPY artifacts/web-static/ /app-runtime/apps/web/.next/static/
+COPY artifacts/web-public/ /app-runtime/apps/web/public/
+COPY artifacts/workers/ /app-runtime/apps/workers/
+
+# workers dist: the x86-built tsdown output (the riscv job's pnpm deploy
+# reifies the staging package files + native node_modules; the host's
+# dist/ is overlaid on top so the deploy's file selection is
+# irrelevant for the build output).
+COPY artifacts/workers-dist/ /app-runtime/apps/workers/dist/
+
+# swap the x64 native bindings (baked into the host-built standalone
+# tree) for the riscv64 ones. The native-modules tree is flat
+# (extracted from the riscv job's pnpm node_modules), so an overlay copy is
+# enough. sharp: remove the host's musl-x64 @img platform packages and
+# overlay the glibc-riscv64 prebuild pair (binding + bundled libvips).
+COPY artifacts/native-modules/ /native-modules/
+RUN set -eux \
+    && cp -rf /native-modules/. /app-runtime/node_modules/ \
+    && rm -rf /native-modules \
+    && rm -rf /app-runtime/node_modules/@img/sharp-linuxmusl-x64 \
+           /app-runtime/node_modules/@img/sharp-libvips-linuxmusl-x64
+
+# db migrations (esbuild bundle; better-sqlite3 with riscv64 .node)
+COPY artifacts/db-migrations/ /db_migrations/
+
+# monolith: glibc binary cross-compiled on x86_64 (cargo-zigbuild)
+COPY artifacts/monolith/bin/monolith /usr/local/bin/monolith
+RUN chmod +x /usr/local/bin/monolith
+
+COPY entry.sh /entry.sh
+RUN chmod +x /entry.sh \
+    && chown -R user:user /app-runtime /db_migrations
+
+USER user
+WORKDIR /app-runtime
+ENV PORT=3000 \
+    HOSTNAME=0.0.0.0 \
+    DATA_DIR=/data
+VOLUME /data
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
+    CMD curl -fsS --max-time 5 "http://127.0.0.1:${PORT:-3000}/api/health" || exit 1
+
+ENTRYPOINT ["/usr/bin/dumb-init", "--", "/entry.sh"]
