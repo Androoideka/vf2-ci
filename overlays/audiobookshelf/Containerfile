@@ -10,17 +10,19 @@ FROM docker.io/library/alpine:3.24 AS build-server
 # alpine has no riscv64 variant, so apk nodejs on 3.24 is the Node 24 path.
 RUN apk add --no-cache nodejs npm python3 py3-setuptools make g++ git
 WORKDIR /app
-# --no-turbofan for the build: Node 24.24 / V8 13.6 miscompiles hot
+# --no-turbofan for tsc: Node 24.24 / V8 13.6 miscompiles hot
 # code on riscv64 — tsc died in flow analysis (TypeError: Cannot
 # create property 'resolvedSymbol' on number) ~105s in on RISE,
 # same family as karakeep's pnpm SIGSEGV. Disabling TurboFan keeps
-# the baseline compilers. Build-stage ENV only; final stage sets
-# its own flag on the CMD below.
-ENV NODE_OPTIONS=--no-turbofan
+# the baseline compilers. Passed on the node command line, not via
+# NODE_OPTIONS: Node rejects --no-turbofan there (exit 9). npm ci
+# ran fine unflagged, so only the tsc invocation is flagged; the
+# clean step is a trivial rmSync. Final stage flags its CMD likewise.
 COPY src/package.json src/package-lock.json src/tsconfig.server.json src/index.js ./
 COPY src/server ./server
-RUN npm ci --include=dev --ignore-scripts && npm run build:server \
-    \
+RUN npm ci --include=dev --ignore-scripts \
+    && npm run clean \
+    && node --no-turbofan ./node_modules/typescript/bin/tsc -p tsconfig.server.json \
     && npm ci --omit=dev
 
 FROM docker.io/library/alpine:3.24
