@@ -1,0 +1,101 @@
+# Fedora 45 riscv64 container base: mirror to GHCR.
+#
+# Fedora publishes riscv64 container images only as OCI tarballs on
+# dl.fedoraproject.org/pub/alt/risc-v (no registry), and the tar's
+# internal name is the unqualified `fedora:45`. This workflow
+# downloads the pinned tarball, verifies its sha256, loads it,
+# retags it, and publishes it so CI (and later the board) can use a
+# normal `FROM ghcr.io/androoideka/fedora45-riscv64-base:<date>`
+# instead of a download + `docker load` + rename on every build.
+#
+# This is a mirror, not an official Fedora image — the name says so,
+# and the provenance (URL + tar sha256) is recorded here. The tag is
+# the upstream build date (20261022.0), immutable: re-running when
+# the tag exists is a no-op. Bump URL/SHA256 together and pick a new
+# tag when Fedora publishes a newer 45 build.
+#
+# workflow_dispatch only (no schedule): this is a one-time mirror
+# for a pinned snapshot, not a polling build. The board's
+# base/load-fedora45.sh is unchanged for now; lemmary/hledger still
+# use it.
+name: fedora-base
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: fedora45-riscv64-base
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/androoideka/fedora45-riscv64-base
+  TAG: 20261022.0
+  URL: https://dl.fedoraproject.org/pub/alt/risc-v/release/45/Container/riscv64/images/Fedora-Container-Base-Generic-45-20261022.0.riscv64.oci.tar.xz
+  SHA256: bfc2ad635a352818a8d250fde1175193f76a96ace071b569f67abd3124020f8e
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    outputs:
+      skip: ${{ steps.exists.outputs.skip }}
+    steps:
+      - name: Skip if GHCR already has this tag
+        id: exists
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+          if docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "$IMAGE:$TAG already published — skipping"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download and verify tarball
+        if: steps.exists.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o fedora-base.tar.xz "$URL"
+          echo "$SHA256  fedora-base.tar.xz" | sha256sum -c -
+          ls -lh fedora-base.tar.xz
+
+      - name: Load and verify architecture
+        if: steps.exists.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          # The tar's internal name is the unqualified `fedora:45`
+          # (podman load normalises that to localhost/fedora:45 on
+          # the board; docker does not). Retagging below is what
+          # makes the GHCR name — not this one — the canonical ref.
+          docker load -i fedora-base.tar.xz
+          arch="$(docker image inspect --format '{{.Architecture}}' fedora:45)"
+          echo "loaded fedora:45 architecture: $arch"
+          [ "$arch" = "riscv64" ] || {
+            echo "::error::expected riscv64, got '$arch'" >&2; exit 1; }
+
+      - name: Retag and push to GHCR
+        if: steps.exists.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          docker tag fedora:45 "$IMAGE:$TAG"
+          docker push "$IMAGE:$TAG"
+
+      - name: Verify pull-back
+        if: steps.exists.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          docker rmi fedora:45 "$IMAGE:$TAG"
+          docker pull "$IMAGE:$TAG"
+          info="$(docker image inspect --format '{{.Architecture}} {{index .RepoDigests 0}}' "$IMAGE:$TAG")"
+          echo "pulled back: $info"
+          case "$info" in
+            riscv64\ *) ;;
+            *) echo "::error::pulled-back image is not riscv64: $info" >&2; exit 1 ;;
+          esac
+          echo "Published $IMAGE:$TAG ($info)" >> "$GITHUB_STEP_SUMMARY"
