@@ -28,7 +28,7 @@
 # The image itself runs no JS at build time — only dnf + COPY + file
 # swaps — so V8 codegen bugs on this CPU cannot bite the build.
 #
-# Runtime tools: yt-dlp/ffmpeg-free/ghostscript/graphicsmagick from the
+# Runtime tools: yt-dlp/ffmpeg-free/ghostscript/GraphicsMagick from the
 # Fedora 45 riscv64 repo. No full ffmpeg for riscv64 (RPM Fusion does
 # not build the arch): ffmpeg-free is codec-limited, which covers
 # yt-dlp's default -c copy merge and native-aac audio extraction; the
@@ -37,7 +37,7 @@
 FROM ghcr.io/androoideka/fedora45-riscv64-base:20261022
 
 RUN dnf -y install --nodocs \
-      nodejs24 ffmpeg-free ghostscript graphicsmagick \
+      nodejs24 ffmpeg-free ghostscript GraphicsMagick \
       yt-dlp sqlite dumb-init curl \
     && dnf clean all \
     && groupadd -g 1000 user \
