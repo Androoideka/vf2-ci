@@ -2,13 +2,18 @@
 # The binary is cross-compiled on an x86_64 GitHub runner
 # (see .github/workflows/pocketid.yml); this assembly is
 # COPY-only, so it runs natively on a RISE riscv64 runner.
-# Mirrors upstream docker/Dockerfile stage 3 (3.4.0): the
+# Mirrors upstream docker/Dockerfile stage 3 (verified unchanged at 3.6.0): the
 # digest pin is upstream's — bump it when upstream bumps the
 # base, not on a schedule.
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 WORKDIR /app
 
 COPY pocket-id /app/pocket-id
+# The artifact transfer (upload/download-artifact) does not
+# reliably preserve the executable bit, and a 0644 binary
+# fails at exec time with "permission denied". Enforce it
+# here, as vaultwarden's overlay does.
+RUN chmod +x /app/pocket-id
 
 # 65532 is the distroless nonroot user. The board quadlet maps
 # the host user to this id (UserNS=keep-id:uid=65532,gid=65532),
