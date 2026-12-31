@@ -1,0 +1,31 @@
+# pocketid: static Go binary on upstream's distroless base.
+# The binary is cross-compiled on an x86_64 GitHub runner
+# (see .github/workflows/pocketid.yml); this assembly is
+# COPY-only, so it runs natively on a RISE riscv64 runner.
+# Mirrors upstream docker/Dockerfile stage 3 (3.4.0): the
+# digest pin is upstream's — bump it when upstream bumps the
+# base, not on a schedule.
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+WORKDIR /app
+
+COPY pocket-id /app/pocket-id
+
+# 65532 is the distroless nonroot user. The board quadlet maps
+# the host user to this id (UserNS=keep-id:uid=65532,gid=65532),
+# so named-volume mountpoints appear owned by 65532 inside.
+USER 65532:65532
+
+# Create the default data/cache dirs (relative DB_CONNECTION_STRING
+# and CACHE_PATH defaults resolve against WORKDIR /app). The
+# quadlet sets absolute paths explicitly; these keep a bare
+# `podman run` behaving like upstream's image.
+WORKDIR /app/data
+WORKDIR /app/cache
+WORKDIR /app
+
+EXPOSE 1411 1414/udp
+ENV APP_ENV=production
+
+HEALTHCHECK --interval=90s --timeout=5s --start-period=10s --retries=3 CMD [ "/app/pocket-id", "healthcheck" ]
+
+CMD ["/app/pocket-id"]

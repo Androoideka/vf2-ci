@@ -1,0 +1,235 @@
+# Pocket ID riscv64 image: x86_64 frontend + Go cross-compile,
+# native assembly.
+#
+#   x86 job (ubuntu-24.04):         clone upstream @ tag, build
+#                                   the SvelteKit frontend (vite-
+#                                   plus, arch-independent JS),
+#                                   cross-compile the static Go
+#                                   backend (CGO_ENABLED=0,
+#                                   GOARCH=riscv64).
+#   riscv job (ubuntu-24.04-riscv): assemble the distroless image
+#                                   (COPY only), smoke-test, push
+#                                   to GHCR.
+#
+# Frontend/backend steps mirror upstream docker/Dockerfile and
+# .goreleaser.yaml (vp install + vp -C frontend run build, which
+# writes backend/frontend/dist by default; golang:1.27.5-alpine
+# per backend/go.mod; -tags nomsgpack + -w -s as of 3.6.0). The
+# vite-plus image is read from upstream's Dockerfile, not pinned
+# here, since it tracks upstream's pnpm catalog. The version ldflag targets
+# backend/internal/version.Current (upstream's current symbol;
+# the old internal/common.Version no longer exists).
+#
+# Schedule: Wed + Sat 04:29 UTC (twice-weekly poll, staggered
+# against vaultwarden's Mon + Thu 04:17 and audiobookshelf's
+# Tue + Fri 04:23; builds only on a new upstream tag).
+# workflow_dispatch takes an explicit version for manual builds,
+# pins, and rollbacks. Upstream tags carry a v prefix (vX.Y.Z);
+# the image tag keeps it: ghcr.io/androoideka/pocketid-riscv64:vX.Y.Z.
+name: pocketid
+
+on:
+  schedule:
+    - cron: '29 4 * * 3,6'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Pocket ID version (X.Y.Z or vX.Y.Z). Empty = latest.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: pocketid-riscv64
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/androoideka/pocketid-riscv64
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      skip: ${{ steps.exists.outputs.skip }}
+    steps:
+      - name: Resolve version
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          latest_tag() { # highest vX.Y.Z upstream tag
+            git ls-remote --tags --refs https://github.com/pocket-id/pocket-id.git \
+              | awk -F/ 'NF == 3 {print $NF}' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1
+          }
+          case "$INPUT_VERSION" in
+            '')     TAG="$(latest_tag)" ;;
+            v*)     TAG="$INPUT_VERSION" ;;
+            *)      TAG="v$INPUT_VERSION" ;;
+          esac
+          if ! [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::could not resolve pocket-id tag (got '$TAG')" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          echo "pocket-id $TAG"
+      - name: Skip if GHCR already has this tag
+        id: exists
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+          if docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "$IMAGE:$TAG already published — skipping"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-x86:
+    needs: resolve
+    if: needs.resolve.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          path: vf2-ci
+      - uses: actions/checkout@v7
+        with:
+          repository: pocket-id/pocket-id
+          ref: ${{ needs.resolve.outputs.tag }}
+          path: src
+          fetch-depth: 1
+      - name: Build frontend (vite-plus)
+        run: |
+          set -euo pipefail
+          # Full-checkout install, as in upstream .goreleaser.yaml
+          # hooks. vp -C frontend run build writes
+          # backend/frontend/dist by default (BUILD_OUTPUT_PATH
+          # unset), which is where the Go embed expects it.
+          # Take the vite-plus image from upstream's own Dockerfile
+          # (it bumps with the pnpm catalog — 1.11.1 at 3.4.0,
+          # 1.12.0 at 3.6.0 — so a hardcoded pin here goes stale).
+          VP_IMAGE=$(sed -n 's/^FROM --platform=\$BUILDPLATFORM \(ghcr\.io\/voidzero-dev\/vite-plus:[^ ]*\).*/\1/p' src/docker/Dockerfile | head -1)
+          [ -n "$VP_IMAGE" ] || {
+            echo "::error::could not find vite-plus image in src/docker/Dockerfile" >&2
+            exit 1
+          }
+          echo "vite-plus image: $VP_IMAGE"
+          docker run --rm -v "$PWD/src:/app" -w /app -e CI=true \
+            "$VP_IMAGE" \
+            sh -c 'vp install --frozen-lockfile && vp -C frontend run build'
+          [ -d src/backend/frontend/dist ] || {
+            echo "::error::frontend build produced no src/backend/frontend/dist" >&2
+            exit 1
+          }
+      - name: Cross-compile riscv64 backend
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/src:/build" -w /build/backend/cmd \
+            -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH=riscv64 -e VERSION="$VERSION" \
+            docker.io/library/golang:1.27.5-alpine \
+            sh -c 'go build -tags nomsgpack -trimpath -ldflags="-w -s -X github.com/pocket-id/pocket-id/backend/internal/version.Current=$VERSION -buildid=$VERSION" -o /build/pocket-id .'
+          [ -x src/pocket-id ] || {
+            echo "::error::go build produced no src/pocket-id" >&2
+            exit 1
+          }
+      - name: Assemble build context
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          install -m755 src/pocket-id build/pocket-id
+          cp vf2-ci/overlays/pocketid/Containerfile build/
+          ls -l build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pocketid-context-${{ needs.resolve.outputs.tag }}
+          path: build/
+          retention-days: 1
+          if-no-files-found: error
+
+  build-riscv:
+    needs: [resolve, build-x86]
+    if: needs.resolve.outputs.skip != 'true'
+    runs-on: ubuntu-24.04-riscv
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pocketid-context-${{ needs.resolve.outputs.tag }}
+          path: build
+      - name: Build image (native riscv64)
+        working-directory: build
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: docker build --platform linux/riscv64 -f Containerfile -t "$IMAGE:$TAG" .
+      - name: Verify version
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          # `version` skips env validation, so this only proves the
+          # ldflag landed — a stale symbol would print a commit hash.
+          out="$(docker run --rm "$IMAGE:$TAG" version)"
+          echo "$out"
+          [ "$out" = "pocket-id $VERSION" ] || {
+            echo "::error::expected 'pocket-id $VERSION', got '$out'" >&2
+            exit 1
+          }
+      - name: Smoke test
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # --user 0:0 for the smoke run only: fresh named volumes
+          # are root-owned, so the image's uid-65532 user could not
+          # write /app/data or /app/cache. This checks the binary
+          # starts, migrates a fresh sqlite db, and serves HTTP;
+          # the board's keep-id:uid=65532 mapping handles
+          # ownership in production. ENCRYPTION_KEY is required
+          # (>= 16 bytes); the value is throwaway.
+          docker run -d --name pid-smoke --user 0:0 \
+            -e APP_URL=https://pocketid.tail30a1b9.ts.net \
+            -e ENCRYPTION_KEY=smoke-test-encryption-key-0123456789 \
+            -e HOST=0.0.0.0 -e PORT=1411 -e TRUST_PROXY=true \
+            -e DB_CONNECTION_STRING=/app/data -e CACHE_PATH=/app/cache \
+            -e UPLOAD_PATH=/app/data/uploads \
+            -p 127.0.0.1:18011:1411 \
+            -v pid-smoke-data:/app/data -v pid-smoke-cache:/app/cache \
+            "$IMAGE:$TAG"
+          ok=
+          for _ in $(seq 1 45); do
+            if curl -fsS --max-time 5 http://127.0.0.1:18011/healthz >/dev/null 2>&1; then
+              ok=1; break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' pid-smoke 2>/dev/null || echo false)" != "true" ]; then
+              echo "::error::pid-smoke exited before serving HTTP" >&2
+              docker logs pid-smoke >&2 || true
+              break
+            fi
+            sleep 2
+          done
+          docker rm -f pid-smoke || true
+          docker volume rm pid-smoke-data pid-smoke-cache || true
+          [ -n "$ok" ] || { echo "::error::pocket-id did not serve /healthz in 90s" >&2; exit 1; }
+          echo "smoke ok"
+      - name: Push to GHCR
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+          docker push "$IMAGE:$TAG"
+          echo "Published $IMAGE:$TAG" >> "$GITHUB_STEP_SUMMARY"
