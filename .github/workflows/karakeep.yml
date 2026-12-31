@@ -271,10 +271,11 @@ jobs:
           # segfaults on riscv64 when TurboFan compiles hot code.
           # NODE_OPTIONS raises the V8 heap: pnpm's resolve pass for
           # this 1750+ package workspace exceeds the default.
-          # --no-concurrent-marking: V8 13.6 on riscv64 also crashes
-          # in concurrent GC marking (ConcurrentMarking::RunMajor,
-          # IsFreeSpaceOrFillerMap) — --no-turbofan covers JIT code
-          # generation only, not the GC.
+          # --no-concurrent-marking (on every node call, not in
+          # NODE_OPTIONS — it rejects V8 GC flags there): V8 13.6
+          # on riscv64 also crashes in concurrent GC marking
+          # (ConcurrentMarking::RunMajor, IsFreeSpaceOrFillerMap)
+          # — --no-turbofan covers JIT code generation only.
           mkdir -p build/artifacts/native-modules \
                    build/artifacts/db-migrations \
                    build/artifacts/workers
@@ -283,19 +284,19 @@ jobs:
             -v "$PWD/build/artifacts/native-modules:/out/native-modules" \
             -v "$PWD/build/artifacts/db-migrations:/out/db-migrations" \
             -v "$PWD/build/artifacts/workers:/out/workers" \
-            -e NODE_OPTIONS="--max-old-space-size=4096 --no-concurrent-marking" \
+            -e NODE_OPTIONS=--max-old-space-size=4096 \
             localhost/karakeep-base \
             sh -c '
               set -e
               PNPM_JS=$(readlink -f "$(command -v pnpm)")
-              node --no-turbofan "$PNPM_JS" install
+              node --no-turbofan --no-concurrent-marking "$PNPM_JS" install
               # better-sqlite3 13.x dropped its install script
               # (12.x ran prebuild-install || node-gyp rebuild), so
               # pnpm install only extracts it. No riscv64 prebuild
               # exists, so build it here.
               if [ ! -f /app/node_modules/better-sqlite3/build/Release/better_sqlite3.node ]; then
                 cd /app/node_modules/better-sqlite3
-                node --no-turbofan /app/node_modules/node-gyp/bin/node-gyp.js rebuild --release
+                node --no-turbofan --no-concurrent-marking /app/node_modules/node-gyp/bin/node-gyp.js rebuild --release
                 cd /app
               fi
               # workers: reify the production tree natively (riscv64
@@ -305,7 +306,7 @@ jobs:
               # implementation rmdirs its target, and that cannot
               # be a bind-mount point (EBUSY).
               cd /app
-              node --no-turbofan "$PNPM_JS" deploy \
+              node --no-turbofan --no-concurrent-marking "$PNPM_JS" deploy \
                 --node-linker=isolated --legacy --filter @karakeep/workers --prod /tmp/workers-deploy
               cp -a /tmp/workers-deploy/. /out/workers/
               # db migrations: esbuild bundle of migrate.ts (~0.5 s).
@@ -332,10 +333,10 @@ jobs:
               cp -a /app/node_modules/better-sqlite3/package.json /app/node_modules/better-sqlite3/lib "$BSQL_DIR/"
               cp -a /app/node_modules/better-sqlite3/build/Release/better_sqlite3.node "$BSQL_DIR/build/Release/"
               # fail fast if the runtime layout is wrong (the binding must load)
-              node --no-turbofan -e "require(\"/out/db-migrations/node_modules/better-sqlite3\")"
+              node --no-turbofan --no-concurrent-marking -e "require(\"/out/db-migrations/node_modules/better-sqlite3\")"
               # native modules for the standalone tree swap
               cd /app
-              node extract-native-modules.mjs /out/native-modules
+              node --no-turbofan --no-concurrent-marking extract-native-modules.mjs /out/native-modules
             '
           [ -f build/artifacts/db-migrations/index.js ] || {
             echo "::error::db-migrations bundle missing" >&2; exit 1; }
