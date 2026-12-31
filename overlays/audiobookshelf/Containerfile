@@ -1,29 +1,22 @@
 # audiobookshelf for riscv64.
-# The client runtime is fetched prebuilt on the x86_64 CI runner
+# Client runtime fetched and server compiled on the x86_64 CI runner
 # (arch-independent JS; see .github/workflows/audiobookshelf.yml).
-# The server is built natively here on RISE (tsc, pure JS).
-# libnusqlite3 is omitted: no riscv64 build exists, and the server
-# falls back to ASCII matching without it.
+# tsc must not run on riscv64: V8 13.6 miscompiles it
+# nondeterministically — TypeError assigning resolvedSymbol on a
+# number, at different _tsc.js frames each run, even with
+# --no-turbofan. Upstream compiles on $BUILDPLATFORM for the same
+# reason. This stage only installs prod deps natively (sqlite3
+# native build). libnusqlite3 is omitted: no riscv64 build exists,
+# and the server falls back to ASCII matching without it.
 FROM docker.io/library/alpine:3.24 AS build-server
 # alpine:3.24, not latest: its nodejs is 24. alpine:latest ships Node 26,
 # which dropped SlowBuffer (an old transitive dep still uses it). node:24-
 # alpine has no riscv64 variant, so apk nodejs on 3.24 is the Node 24 path.
 RUN apk add --no-cache nodejs npm python3 py3-setuptools make g++ git
 WORKDIR /app
-# --no-turbofan for tsc: Node 24.24 / V8 13.6 miscompiles hot
-# code on riscv64 — tsc died in flow analysis (TypeError: Cannot
-# create property 'resolvedSymbol' on number) ~105s in on RISE,
-# same family as karakeep's pnpm SIGSEGV. Disabling TurboFan keeps
-# the baseline compilers. Passed on the node command line, not via
-# NODE_OPTIONS: Node rejects --no-turbofan there (exit 9). npm ci
-# ran fine unflagged, so only the tsc invocation is flagged; the
-# clean step is a trivial rmSync. Final stage flags its CMD likewise.
-COPY src/package.json src/package-lock.json src/tsconfig.server.json src/index.js ./
-COPY src/server ./server
-RUN npm ci --include=dev --ignore-scripts \
-    && npm run clean \
-    && node --no-turbofan ./node_modules/typescript/bin/tsc -p tsconfig.server.json \
-    && npm ci --omit=dev
+COPY src/package.json src/package-lock.json src/index.js ./
+COPY dist-server ./dist-server
+RUN npm ci --omit=dev
 
 FROM docker.io/library/alpine:3.24
 RUN apk add --no-cache nodejs ffmpeg tzdata tini \

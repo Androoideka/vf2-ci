@@ -1,10 +1,12 @@
 # Audiobookshelf riscv64 image: x86_64 client fetch + native assembly.
 #
 #   x86 job (ubuntu-24.04):         clone upstream @ tag, fetch the
-#                                   prebuilt client React runtime
-#                                   (arch-independent JS).
-#   riscv job (ubuntu-24.04-riscv): assemble the alpine image natively
-#                                   (tsc server build, pure JS),
+#                                   prebuilt client React runtime and
+#                                   compile the server (tsc, pure JS —
+#                                   riscv64 V8 miscompiles it, see
+#                                   overlays/audiobookshelf/Containerfile).
+#   riscv job (ubuntu-24.04-riscv): install prod deps natively
+#                                   (sqlite3 native build), assemble,
 #                                   smoke-test, push to GHCR.
 #
 # Schedule: Tue + Fri 04:23 UTC (twice-weekly poll, staggered against
@@ -104,15 +106,31 @@ jobs:
             echo "::error::client runtime fetch produced no src/client-react" >&2
             exit 1
           }
+      - name: Build server (tsc on x86_64)
+        run: |
+          set -euo pipefail
+          # tsc is pure JS, so the x86_64 output is arch-independent.
+          # It must not run on riscv64: V8 13.6 miscompiles it
+          # nondeterministically (resolvedSymbol TypeError, different
+          # frames each run, even with --no-turbofan). Upstream
+          # compiles on $BUILDPLATFORM for the same reason.
+          docker run --rm -v "$PWD/src:/work" -w /work \
+            docker.io/library/node:24 \
+            sh -c 'npm ci --include=dev --ignore-scripts && npm run build:server'
+          [ -d src/dist-server ] || {
+            echo "::error::tsc produced no src/dist-server" >&2
+            exit 1
+          }
       - name: Assemble build context
         run: |
           set -euo pipefail
           mkdir -p build/src
           # Context layout the overlay Containerfile expects:
-          # src/ + client-react/ + Containerfile. The runtime is copied
-          # out separately; .git / node_modules are not build inputs.
-          tar -C src --exclude=.git --exclude=node_modules --exclude=client-react \
+          # src/ (package.json, package-lock.json, index.js only) +
+          # dist-server/ + client-react.tar.gz + Containerfile.
+          tar -C src --exclude=.git --exclude=node_modules --exclude=client-react --exclude=dist-server \
             -cf - . | tar -C build/src -xf -
+          cp -a src/dist-server build/dist-server
           # Ship client-react as a tarball: it contains .next, and
           # upload-artifact's glob drops dotfiles. tar preserves them.
           tar -czf build/client-react.tar.gz -C src/client-react .
