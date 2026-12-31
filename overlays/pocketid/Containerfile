@@ -8,12 +8,12 @@
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 WORKDIR /app
 
-COPY pocket-id /app/pocket-id
-# The artifact transfer (upload/download-artifact) does not
-# reliably preserve the executable bit, and a 0644 binary
-# fails at exec time with "permission denied". Enforce it
-# here, as vaultwarden's overlay does.
-RUN chmod +x /app/pocket-id
+# --chmod: the artifact transfer (upload/download-artifact)
+# does not reliably preserve the executable bit, and a 0644
+# binary fails at exec time with "permission denied". This
+# base has no /bin/sh, so no RUN chmod — COPY --chmod is the
+# shell-free way to enforce it.
+COPY --chmod=755 pocket-id /app/pocket-id
 
 # 65532 is the distroless nonroot user. The board quadlet maps
 # the host user to this id (UserNS=keep-id:uid=65532,gid=65532),
