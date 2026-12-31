@@ -271,6 +271,10 @@ jobs:
           # segfaults on riscv64 when TurboFan compiles hot code.
           # NODE_OPTIONS raises the V8 heap: pnpm's resolve pass for
           # this 1750+ package workspace exceeds the default.
+          # --no-concurrent-marking: V8 13.6 on riscv64 also crashes
+          # in concurrent GC marking (ConcurrentMarking::RunMajor,
+          # IsFreeSpaceOrFillerMap) — --no-turbofan covers JIT code
+          # generation only, not the GC.
           mkdir -p build/artifacts/native-modules \
                    build/artifacts/db-migrations \
                    build/artifacts/workers
@@ -279,7 +283,7 @@ jobs:
             -v "$PWD/build/artifacts/native-modules:/out/native-modules" \
             -v "$PWD/build/artifacts/db-migrations:/out/db-migrations" \
             -v "$PWD/build/artifacts/workers:/out/workers" \
-            -e NODE_OPTIONS=--max-old-space-size=4096 \
+            -e NODE_OPTIONS="--max-old-space-size=4096 --no-concurrent-marking" \
             localhost/karakeep-base \
             sh -c '
               set -e
