@@ -3,8 +3,9 @@
 # Fedora publishes riscv64 container images only as OCI tarballs on
 # dl.fedoraproject.org/pub/alt/risc-v (no registry), and the tar's
 # internal name is the unqualified `fedora:45`. This workflow
-# downloads the pinned tarball, verifies its sha256, loads it,
-# retags it, and publishes it so CI (and later the board) can use a
+# downloads the pinned tarball, verifies its sha256, and publishes
+# it (skopeo copy from the OCI archive — `docker load` does not
+# accept OCI-layout archives) so CI (and later the board) can use a
 # normal `FROM ghcr.io/androoideka/fedora45-riscv64-base:<date>`
 # instead of a download + `docker load` + rename on every build.
 #
@@ -57,40 +58,46 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Download and verify tarball
+      - name: Download, verify, and decompress tarball
         if: steps.exists.outputs.skip != 'true'
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 -o fedora-base.tar.xz "$URL"
           echo "$SHA256  fedora-base.tar.xz" | sha256sum -c -
           ls -lh fedora-base.tar.xz
+          sudo apt-get update -qq && sudo apt-get install -y -qq skopeo xz-utils
+          xz -dc fedora-base.tar.xz > fedora-base.tar
 
-      - name: Load and verify architecture
+      - name: Verify source architecture
         if: steps.exists.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          arch="$(skopeo inspect oci-archive:fedora-base.tar | python3 -c 'import json,sys; print(json.load(sys.stdin)["Architecture"])')"
+          echo "source architecture: $arch"
+          [ "$arch" = "riscv64" ] || {
+            echo "::error::expected riscv64, got '$arch'" >&2; exit 1; }
+
+      - name: Push to GHCR
+        if: steps.exists.outputs.skip != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           # The tar's internal name is the unqualified `fedora:45`
           # (podman load normalises that to localhost/fedora:45 on
-          # the board; docker does not). Retagging below is what
-          # makes the GHCR name — not this one — the canonical ref.
-          docker load -i fedora-base.tar.xz
-          arch="$(docker image inspect --format '{{.Architecture}}' fedora:45)"
-          echo "loaded fedora:45 architecture: $arch"
-          [ "$arch" = "riscv64" ] || {
-            echo "::error::expected riscv64, got '$arch'" >&2; exit 1; }
-
-      - name: Retag and push to GHCR
-        if: steps.exists.outputs.skip != 'true'
-        run: |
-          set -euo pipefail
-          docker tag fedora:45 "$IMAGE:$TAG"
-          docker push "$IMAGE:$TAG"
+          # the board; docker does not). skopeo copy takes the OCI
+          # archive directly, so no load/retag dance is needed —
+          # the GHCR ref is the canonical name from here on.
+          skopeo copy --dest-creds "$GITHUB_REPOSITORY_OWNER:$GITHUB_TOKEN" \
+            oci-archive:fedora-base.tar "docker://$IMAGE:$TAG"
 
       - name: Verify pull-back
         if: steps.exists.outputs.skip != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          docker rmi fedora:45 "$IMAGE:$TAG"
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           docker pull "$IMAGE:$TAG"
           info="$(docker image inspect --format '{{.Architecture}} {{index .RepoDigests 0}}' "$IMAGE:$TAG")"
           echo "pulled back: $info"
