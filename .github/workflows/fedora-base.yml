@@ -11,8 +11,9 @@
 #
 # This is a mirror, not an official Fedora image — the name says so,
 # and the provenance (URL + tar sha256) is recorded here. The tag is
-# the upstream build date (20261022.0), immutable: re-running when
-# the tag exists is a no-op. Bump URL/SHA256 together and pick a new
+# the upstream build date, 20261022 (quoted: unquoted 20261022.0
+# parses as a YAML float and GitHub drops the trailing .0),
+# immutable: re-running when the tag exists is a no-op. Bump URL/SHA256 together and pick a new
 # tag when Fedora publishes a newer 45 build.
 #
 # workflow_dispatch only (no schedule): this is a one-time mirror
@@ -34,7 +35,7 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/androoideka/fedora45-riscv64-base
-  TAG: 20261022.0
+  TAG: "20261022"
   URL: https://dl.fedoraproject.org/pub/alt/risc-v/release/45/Container/riscv64/images/Fedora-Container-Base-Generic-45-20261022.0.riscv64.oci.tar.xz
   SHA256: bfc2ad635a352818a8d250fde1175193f76a96ace071b569f67abd3124020f8e
 
