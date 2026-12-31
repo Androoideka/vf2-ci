@@ -23,11 +23,18 @@ RUN apk add --no-cache nodejs ffmpeg tzdata tini \
     && addgroup -g 1000 audiobookshelf \
     && adduser -u 1000 -G audiobookshelf -D audiobookshelf
 WORKDIR /app
+# SOURCE=docker, not podman-riscv64: it skips BinaryManager's
+# version check, which only accepts ffmpeg/ffprobe 5.1.x. The
+# apk ffmpeg is a newer major, so it would be rejected, the
+# ffbinaries 5.1 riscv64 downloads segfault, and init exits.
+# Upstream's Dockerfile sets SOURCE=docker for the same reason
+# and uses the PATH binaries; libnusqlite3 stays unset (ASCII
+# fallback, as before).
 ENV NODE_ENV=production \
     PORT=80 \
     CONFIG_PATH=/config \
     METADATA_PATH=/metadata \
-    SOURCE=podman-riscv64 \
+    SOURCE=docker \
     REACT_CLIENT_PATH=/app/client-react
 COPY --from=build-server /app/dist-server /app/dist-server
 COPY --from=build-server /app/node_modules /app/node_modules
