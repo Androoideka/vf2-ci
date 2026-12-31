@@ -126,7 +126,12 @@ jobs:
             exit 1
           }
           echo "vite-plus image: $VP_IMAGE"
-          docker run --rm -v "$PWD/src:/app" -w /app -e CI=true \
+          # --user 0:0: the vite-plus image runs as its non-root
+          # `vp` user, which cannot create node_modules in the
+          # bind-mounted checkout (Permission denied on
+          # /app/node_modules/.pnpm/*). Ephemeral runner, so
+          # root here is fine; the Go step below is root too.
+          docker run --rm --user 0:0 -v "$PWD/src:/app" -w /app -e CI=true \
             "$VP_IMAGE" \
             sh -c 'vp install --frozen-lockfile && vp -C frontend run build'
           [ -d src/backend/frontend/dist ] || {
