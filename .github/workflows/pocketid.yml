@@ -187,7 +187,10 @@ jobs:
           set -euo pipefail
           # `version` skips env validation, so this only proves the
           # ldflag landed — a stale symbol would print a commit hash.
-          out="$(docker run --rm "$IMAGE:$TAG" version)"
+          # --entrypoint: the image has no ENTRYPOINT, only CMD
+          # ["/app/pocket-id"], so bare `docker run image version`
+          # would try to exec "version" from $PATH instead.
+          out="$(docker run --rm --entrypoint /app/pocket-id "$IMAGE:$TAG" version)"
           echo "$out"
           [ "$out" = "pocket-id $VERSION" ] || {
             echo "::error::expected 'pocket-id $VERSION', got '$out'" >&2
