@@ -1,12 +1,14 @@
-# Dawarich database: PostgreSQL 18 + PostGIS on Alpine 3.25, riscv64.
-# Alpine's postgis package is built against postgresql18 (17 also exists
-# in the repo but postgis depends on 18), so 18 it is. The app's first
-# migration enables the postgis extension itself.
+# Dawarich database: PostgreSQL 19 + PostGIS on Alpine 3.25, riscv64.
+# Alpine's postgis package (3.7) is built against postgresql19, so 19
+# it is — installing postgresql18 alongside left the unversioned
+# postgres/initdb resolving to 19 while its contrib extensions lived
+# under postgresql18, so CREATE EXTENSION pgcrypto failed. The app's
+# first migration enables the postgis extension itself.
 FROM docker.io/library/alpine:3.25
 
-# postgresql18-contrib: pgcrypto (app migration enable_extension "pgcrypto";
+# postgresql19-contrib: pgcrypto (app migration enable_extension "pgcrypto";
 # postgis alone does not pull it in).
-RUN apk add --no-cache postgresql18 postgresql18-contrib postgis gosu ca-certificates tzdata
+RUN apk add --no-cache postgresql19 postgresql19-contrib postgis gosu ca-certificates tzdata
 
 ENV PGDATA=/var/lib/postgresql/data
 
