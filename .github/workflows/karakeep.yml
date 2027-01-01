@@ -278,14 +278,12 @@ jobs:
           # — --no-turbofan covers JIT code generation only.
           mkdir -p build/artifacts/native-modules \
                    build/artifacts/db-migrations \
-                   build/artifacts/workers \
-                   build/staging
+                   build/artifacts/workers
           docker run --rm \
             -v "$PWD/src:/app" -w /app \
             -v "$PWD/build/artifacts/native-modules:/out/native-modules" \
             -v "$PWD/build/artifacts/db-migrations:/out/db-migrations" \
             -v "$PWD/build/artifacts/workers:/out/workers" \
-            -v "$PWD/build/staging:/staging" \
             -e NODE_OPTIONS=--max-old-space-size=4096 \
             localhost/karakeep-base \
             sh -c '
@@ -304,29 +302,32 @@ jobs:
               # workers: reify the production tree natively (riscv64
               # re2 / better-sqlite3 .node); the x86-built dist/ is
               # overlaid later by the assembly image. Deploy to a
-              # Deploy to a bind-mounted staging dir, not /tmp:
-              # on the RISE runner the deploy target in /tmp
-              # repeatedly vanished after an exit-0 deploy (pnpm
-              # itself never deletes the target post-install).
-              # Then cp to the artifact bind mount. No --legacy:
-              # the default deploy produces a self-contained tree
-              # with relative symlinks into an internal .pnpm
-              # store.
+              # Deploy into the container's own overlay (/root),
+              # then cp to the artifact bind mount. On the RISE
+              # runner the target vanished after an exit-0 deploy
+              # both in /tmp and on a bind-mounted staging dir
+              # (pnpm itself never deletes the target
+              # post-install — verified in the pnpm 11.28.9
+              # source). No --legacy: the default deploy
+              # produces a self-contained tree with relative
+              # symlinks into an internal .pnpm store.
               cd /app
               node --no-turbofan --no-concurrent-marking "$PNPM_JS" deploy \
-                --node-linker=isolated --filter @karakeep/workers --prod /staging/workers-deploy
-              if [ ! -d /staging/workers-deploy ]; then
-                echo "::warning::pnpm deploy returned 0 but left no /staging/workers-deploy; retrying once" >&2
+                --node-linker=isolated --filter @karakeep/workers --prod /root/workers-deploy
+              if [ ! -d /root/workers-deploy ]; then
+                echo "::warning::pnpm deploy returned 0 but left no /root/workers-deploy; retrying once" >&2
                 ls -la /tmp >&2 || true
                 node --no-turbofan --no-concurrent-marking "$PNPM_JS" deploy \
-                  --node-linker=isolated --filter @karakeep/workers --prod /staging/workers-deploy
+                  --node-linker=isolated --filter @karakeep/workers --prod /root/workers-deploy
               fi
-              test -d /staging/workers-deploy || { echo "::error::workers deploy target missing after retry" >&2; ls -la /tmp >&2 || true; exit 1; }
+              test -d /root/workers-deploy || { echo "::error::workers deploy target missing after retry" >&2; ls -la /root >&2 || true; exit 1; }
+              ls -ld /root/workers-deploy >&2
+              df -h /root /out >&2 || true
               # cp -r, not -a: the isolated-linker deploy tree is
               # full of hardlinks, and BuildKit's fsutil hardlink
               # walk races (unlock of unlocked mutex) sending a
               # context that contains them. Break the links here.
-              cp -r /staging/workers-deploy/. /out/workers/
+              cp -r /root/workers-deploy/. /out/workers/
               # db migrations: esbuild bundle of migrate.ts (~0.5 s).
               # better-sqlite3 stays external: its binding.js has no
               # riscv64 prebuild, so it loads
