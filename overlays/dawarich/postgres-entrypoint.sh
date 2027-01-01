@@ -19,6 +19,11 @@ if [ "$(id -u)" = "0" ] && [ ! -f "$PGDATA/PG_VERSION" ]; then
   chown -R postgres:postgres "$PGDATA" /var/run/postgresql
   gosu postgres initdb -D "$PGDATA" -U "$POSTGRES_USER" \
     --auth-local=trust --auth-host=scram-sha-256 --encoding=UTF8
+  # initdb only writes pg_hba host entries for loopback; the app
+  # connects via the container IP, so allow all hosts (scram only —
+  # the network is podman-internal, no published port).
+  echo "host all all 0.0.0.0/0 scram-sha-256" >> "$PGDATA/pg_hba.conf"
+  echo "host all all ::0/0 scram-sha-256" >> "$PGDATA/pg_hba.conf"
   if [ -n "$POSTGRES_PASSWORD" ]; then
     gosu postgres pg_ctl -D "$PGDATA" -o "-c listen_addresses='' -k /var/run/postgresql" -w start
     gosu postgres psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname template1 \
