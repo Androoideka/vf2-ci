@@ -27,4 +27,7 @@ if [ "$(id -u)" = "0" ] && [ ! -f "$PGDATA/PG_VERSION" ]; then
   fi
 fi
 
-exec gosu postgres postgres -D "$PGDATA"
+# listen_addresses='*': the default is localhost-only, but the app
+# connects via the container's network IP (pg_isready over the unix
+# socket inside this container would still pass, hiding that).
+exec gosu postgres postgres -D "$PGDATA" -c listen_addresses='*'

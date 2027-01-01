@@ -260,9 +260,14 @@ jobs:
           docker run -d --name dawarich-smoke-redis --network "$NET" \
             "$IMAGE_REDIS:$TAG"
 
+          # TCP check from a throwaway container on the smoke network,
+          # not `docker exec pg_isready` inside the db: the socket
+          # check passes even when the server only listens on localhost,
+          # which is exactly how the app's connection gets refused.
           ok=
           for _ in $(seq 1 60); do
-            if docker exec dawarich-smoke-db pg_isready -U postgres -d dawarich >/dev/null 2>&1; then
+            if docker run --rm --network "$NET" --entrypoint pg_isready \
+              "$IMAGE_DB:$TAG" -h dawarich-smoke-db -U postgres -d dawarich >/dev/null 2>&1; then
               ok=1; break
             fi
             sleep 2
