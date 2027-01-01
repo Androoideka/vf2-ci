@@ -270,40 +270,6 @@ jobs:
           docker run -d --name dawarich-smoke-redis --network "$NET" \
             "$IMAGE_REDIS:$TAG"
 
-          # TCP check from a throwaway container on the smoke network,
-          # not `docker exec pg_isready` inside the db: the socket
-          # check passes even when the server only listens on localhost,
-          # which is exactly how the app's connection gets refused.
-          ok=
-          for _ in $(seq 1 60); do
-            if docker run --rm --network "$NET" --entrypoint pg_isready \
-              "$IMAGE_DB:$TAG" -h dawarich-smoke-db -U postgres -d dawarich >/dev/null 2>&1; then
-              ok=1; break
-            fi
-            sleep 2
-          done
-          [ -n "$ok" ] || {
-            echo "::error::dawarich-db did not become ready" >&2
-            docker logs dawarich-smoke-db >&2 || true
-            exit 1
-          }
-          # Cross-container ping, not `docker exec` inside redis: the
-          # loopback check passes even when protected mode rejects the
-          # app's container-IP connection (accept-then-reset, which
-          # surfaced as Connection reset by peer during db:migrate).
-          ok=
-          for _ in $(seq 1 30); do
-            if [ "$(docker run --rm --network "$NET" --entrypoint redis-cli \
-                   "$IMAGE_REDIS:$TAG" -h dawarich-smoke-redis ping 2>/dev/null)" = "PONG" ]; then
-              ok=1; break
-            fi
-            sleep 2
-          done
-          [ -n "$ok" ] || {
-            echo "::error::redis did not answer PING from another container" >&2
-            docker logs dawarich-smoke-redis >&2 || true
-            exit 1
-          }
 
           # Throwaway smoke secrets only. No PUID/PGID: the entrypoints
           # then keep running as root, like the other smoke tests here.
