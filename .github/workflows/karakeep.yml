@@ -302,17 +302,20 @@ jobs:
               # workers: reify the production tree natively (riscv64
               # re2 / better-sqlite3 .node); the x86-built dist/ is
               # overlaid later by the assembly image. Deploy to a
-              # container-local path first: the legacy deploy
-              # implementation rmdirs its target, and that cannot
-              # be a bind-mount point (EBUSY).
+              # container-local path first, then cp (the target
+              # cannot be a bind-mount point). No --legacy: on the
+              # RISE riscv64 runner the legacy deploy repeatedly
+              # exited 0 having deleted its target; the default
+              # deploy produces a self-contained tree with
+              # relative symlinks into an internal .pnpm store.
               cd /app
               node --no-turbofan --no-concurrent-marking "$PNPM_JS" deploy \
-                --node-linker=isolated --legacy --filter @karakeep/workers --prod /tmp/workers-deploy
+                --node-linker=isolated --filter @karakeep/workers --prod /tmp/workers-deploy
               if [ ! -d /tmp/workers-deploy ]; then
                 echo "::warning::pnpm deploy returned 0 but left no /tmp/workers-deploy; retrying once" >&2
                 ls -la /tmp >&2 || true
                 node --no-turbofan --no-concurrent-marking "$PNPM_JS" deploy \
-                  --node-linker=isolated --legacy --filter @karakeep/workers --prod /tmp/workers-deploy
+                  --node-linker=isolated --filter @karakeep/workers --prod /tmp/workers-deploy
               fi
               test -d /tmp/workers-deploy || { echo "::error::workers deploy target missing after retry" >&2; ls -la /tmp >&2 || true; exit 1; }
               # cp -r, not -a: the isolated-linker deploy tree is
