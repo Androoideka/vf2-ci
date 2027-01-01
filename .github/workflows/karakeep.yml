@@ -301,8 +301,8 @@ jobs:
               fi
               # workers: reify the production tree natively (riscv64
               # re2 / better-sqlite3 .node); the x86-built dist/ is
-              # overlaid later by the assembly image. Deploy to a
-              # Deploy into the container's own overlay (/root),
+              # overlaid later by the assembly image. Deploy into
+              # the container overlay (/root),
               # then cp to the artifact bind mount. On the RISE
               # runner the target vanished after an exit-0 deploy
               # both in /tmp and on a bind-mounted staging dir
@@ -324,7 +324,7 @@ jobs:
               ls -ld /root/workers-deploy >&2
               df -h /root /out >&2 || true
               # cp -r, not -a: the isolated-linker deploy tree is
-              # full of hardlinks, and BuildKit's fsutil hardlink
+              # full of hardlinks, and the BuildKit fsutil hardlink
               # walk races (unlock of unlocked mutex) sending a
               # context that contains them. Break the links here.
               cp -r /root/workers-deploy/. /out/workers/
