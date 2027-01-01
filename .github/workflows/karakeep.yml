@@ -314,13 +314,7 @@ jobs:
               cd /app
               node --no-turbofan --no-concurrent-marking "$PNPM_JS" deploy \
                 --node-linker=isolated --filter @karakeep/workers --prod /root/workers-deploy
-              if [ ! -d /root/workers-deploy ]; then
-                echo "::warning::pnpm deploy returned 0 but left no /root/workers-deploy; retrying once" >&2
-                ls -la /tmp >&2 || true
-                node --no-turbofan --no-concurrent-marking "$PNPM_JS" deploy \
-                  --node-linker=isolated --filter @karakeep/workers --prod /root/workers-deploy
-              fi
-              test -d /root/workers-deploy || { echo "::error::workers deploy target missing after retry" >&2; ls -la /root >&2 || true; exit 1; }
+              test -d /root/workers-deploy || { echo "::error::workers deploy target missing" >&2; ls -la /root >&2 || true; exit 1; }
               # better-sqlite3 13.x has no install script, so the
               # deploy install only extracts it: no .node. Copy the
               # one built for the main install above.
@@ -332,8 +326,6 @@ jobs:
               mkdir -p "$BSQL_DEPLOY/build/Release"
               cp -a /app/node_modules/better-sqlite3/build/Release/better_sqlite3.node "$BSQL_DEPLOY/build/Release/"
               test -f "$BSQL_DEPLOY/build/Release/better_sqlite3.node" || { echo "::error::better-sqlite3 .node missing after copy" >&2; exit 1; }
-              ls -ld /root/workers-deploy >&2
-              df -h /root /out >&2 || true
               # cp -r, not -a: the isolated-linker deploy tree is
               # full of hardlinks, and the BuildKit fsutil hardlink
               # walk races (unlock of unlocked mutex) sending a
@@ -369,12 +361,6 @@ jobs:
               cd /app
               node --no-turbofan --no-concurrent-marking extract-native-modules.mjs /out/native-modules
             '
-          [ -f build/artifacts/db-migrations/index.js ] || {
-            echo "::error::db-migrations bundle missing" >&2; exit 1; }
-          [ -d build/artifacts/workers ] || {
-            echo "::error::workers deploy tree missing" >&2; exit 1; }
-          [ -d build/artifacts/native-modules ] || {
-            echo "::error::native-modules extraction missing" >&2; exit 1; }
       - name: Build image (native riscv64)
         working-directory: build
         env:
