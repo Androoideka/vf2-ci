@@ -379,10 +379,23 @@ jobs:
         run: |
           set -euo pipefail
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
-          docker push "$IMAGE_WEB:$TAG"
-          docker push "$IMAGE_DB:$TAG"
-          docker push "$IMAGE_REDIS:$TAG"
-          docker push "$IMAGE_SIDEKIQ:$TAG"
+          # docker push is idempotent: a failed push (GHCR "unknown blob"
+          # mid-upload) leaves uploaded layers in place, so retry only
+          # re-uploads the missing ones.
+          push_image() {
+            local img="$1" attempt
+            for attempt in 1 2 3; do
+              if docker push "$img"; then return 0; fi
+              echo "::warning::docker push $img failed (attempt $attempt/3), retrying" >&2
+              sleep 15
+            done
+            echo "::error::docker push $img failed after 3 attempts" >&2
+            return 1
+          }
+          push_image "$IMAGE_WEB:$TAG"
+          push_image "$IMAGE_DB:$TAG"
+          push_image "$IMAGE_REDIS:$TAG"
+          push_image "$IMAGE_SIDEKIQ:$TAG"
           {
             echo "Published $IMAGE_WEB:$TAG"
             echo "Published $IMAGE_DB:$TAG"
