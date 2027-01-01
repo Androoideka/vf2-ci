@@ -324,8 +324,11 @@ jobs:
               # better-sqlite3 13.x has no install script, so the
               # deploy install only extracts it: no .node. Copy the
               # one built for the main install above.
-              BSQL_DEPLOY=$(find /root/workers-deploy/node_modules/.pnpm -maxdepth 4 -type d -name better-sqlite3 | head -1)
-              [ -n "$BSQL_DEPLOY" ] || { echo "::error::better-sqlite3 not found in deploy tree" >&2; exit 1; }
+              # Resolve the top-level symlink: unambiguous, unlike a
+              # find over .pnpm (nested duplicates exist).
+              BSQL_DEPLOY=$(readlink -f /root/workers-deploy/node_modules/better-sqlite3)
+              echo "better-sqlite3 deploy dir: $BSQL_DEPLOY" >&2
+              [ -d "$BSQL_DEPLOY" ] || { echo "::error::better-sqlite3 not found in deploy tree" >&2; exit 1; }
               mkdir -p "$BSQL_DEPLOY/build/Release"
               cp -a /app/node_modules/better-sqlite3/build/Release/better_sqlite3.node "$BSQL_DEPLOY/build/Release/"
               test -f "$BSQL_DEPLOY/build/Release/better_sqlite3.node" || { echo "::error::better-sqlite3 .node missing after copy" >&2; exit 1; }
@@ -336,6 +339,7 @@ jobs:
               # walk races (unlock of unlocked mutex) sending a
               # context that contains them. Break the links here.
               cp -r /root/workers-deploy/. /out/workers/
+              test -f "$(readlink -f /out/workers/node_modules/better-sqlite3)/build/Release/better_sqlite3.node" || { echo "::error::better-sqlite3 .node lost in cp to /out/workers" >&2; exit 1; }
               # db migrations: esbuild bundle of migrate.ts (~0.5 s).
               # better-sqlite3 stays external: its binding.js has no
               # riscv64 prebuild, so it loads
