@@ -308,7 +308,11 @@ jobs:
               cd /app
               node --no-turbofan --no-concurrent-marking "$PNPM_JS" deploy \
                 --node-linker=isolated --legacy --filter @karakeep/workers --prod /tmp/workers-deploy
-              cp -a /tmp/workers-deploy/. /out/workers/
+              # cp -r, not -a: the isolated-linker deploy tree is
+              # full of hardlinks, and BuildKit's fsutil hardlink
+              # walk races (unlock of unlocked mutex) sending a
+              # context that contains them. Break the links here.
+              cp -r /tmp/workers-deploy/. /out/workers/
               # db migrations: esbuild bundle of migrate.ts (~0.5 s).
               # better-sqlite3 stays external: its binding.js has no
               # riscv64 prebuild, so it loads
