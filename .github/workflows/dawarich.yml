@@ -153,10 +153,22 @@ jobs:
           [ -f build/app/docker/web-entrypoint.sh ] || {
             echo "::error::context missing app/docker/web-entrypoint.sh" >&2; exit 1; }
           ls -lh build
+      - name: Pack build context
+        run: |
+          set -euo pipefail
+          # Tarball, not a raw build/ upload: upload-artifact drops
+          # dotfiles, and the riscv app build COPYs app/.ruby-version
+          # (audiobookshelf/karakeep hit the same trap with .next).
+          tar -czf dawarich-context.tar.gz -C . build
+          tar -tzf dawarich-context.tar.gz | grep -qx 'build/app/.ruby-version' || {
+            echo "::error::context tarball missing build/app/.ruby-version" >&2; exit 1; }
+          tar -tzf dawarich-context.tar.gz | grep -qx 'build/app/Gemfile' || {
+            echo "::error::context tarball missing build/app/Gemfile" >&2; exit 1; }
+          ls -lh dawarich-context.tar.gz
       - uses: actions/upload-artifact@v7
         with:
           name: dawarich-context-${{ needs.resolve.outputs.tag }}
-          path: build/
+          path: dawarich-context.tar.gz
           retention-days: 1
           if-no-files-found: error
 
@@ -169,7 +181,17 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: dawarich-context-${{ needs.resolve.outputs.tag }}
-          path: build
+      - name: Unpack build context
+        run: |
+          set -euo pipefail
+          tar -xzf dawarich-context.tar.gz
+          rm dawarich-context.tar.gz
+          [ -f build/app/.ruby-version ] || {
+            echo "::error::context missing build/app/.ruby-version after unpack" >&2; exit 1; }
+          [ -f build/app/Gemfile ] || {
+            echo "::error::context missing build/app/Gemfile after unpack" >&2; exit 1; }
+          [ -d build/app/public_dist ] || {
+            echo "::error::context missing build/app/public_dist after unpack" >&2; exit 1; }
       - name: Build db image (native riscv64)
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
