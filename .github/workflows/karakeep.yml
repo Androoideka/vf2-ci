@@ -308,6 +308,13 @@ jobs:
               cd /app
               node --no-turbofan --no-concurrent-marking "$PNPM_JS" deploy \
                 --node-linker=isolated --legacy --filter @karakeep/workers --prod /tmp/workers-deploy
+              if [ ! -d /tmp/workers-deploy ]; then
+                echo "::warning::pnpm deploy returned 0 but left no /tmp/workers-deploy; retrying once" >&2
+                ls -la /tmp >&2 || true
+                node --no-turbofan --no-concurrent-marking "$PNPM_JS" deploy \
+                  --node-linker=isolated --legacy --filter @karakeep/workers --prod /tmp/workers-deploy
+              fi
+              test -d /tmp/workers-deploy || { echo "::error::workers deploy target missing after retry" >&2; ls -la /tmp >&2 || true; exit 1; }
               # cp -r, not -a: the isolated-linker deploy tree is
               # full of hardlinks, and BuildKit's fsutil hardlink
               # walk races (unlock of unlocked mutex) sending a
