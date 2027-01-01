@@ -40,6 +40,7 @@ RUN dnf -y install --nodocs \
       nodejs24 ffmpeg-free ghostscript GraphicsMagick \
       yt-dlp sqlite dumb-init curl \
     && dnf clean all \
+    && ln -sf node-24 /usr/bin/node \
     && groupadd -g 1000 user \
     && useradd -u 1000 -g user -M user
 
