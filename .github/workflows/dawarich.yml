@@ -36,6 +36,10 @@ on:
         description: 'Dawarich version (X.Y.Z, no v prefix). Empty = latest.'
         required: false
         default: ''
+      force:
+        description: 'Rebuild and republish even if all four images already exist for this tag.'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -81,9 +85,15 @@ jobs:
         id: exists
         env:
           TAG: ${{ steps.resolve.outputs.tag }}
+          FORCE: ${{ inputs.force }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          if [ "$FORCE" = "true" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "force=true — rebuilding $TAG"
+            exit 0
+          fi
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           missing=
           for IMAGE in "$IMAGE_WEB" "$IMAGE_DB" "$IMAGE_REDIS" "$IMAGE_SIDEKIQ"; do

@@ -14,9 +14,16 @@ POSTGRES_USER=${POSTGRES_USER:-postgres}
 POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-}
 export PGDATA POSTGRES_USER POSTGRES_PASSWORD
 
+# /var/run/postgresql is per-container tmpfs: it must exist on every
+# boot, not just first boot, or postgres dies on the socket lock file.
+if [ "$(id -u)" = "0" ]; then
+  mkdir -p /var/run/postgresql
+  chown postgres:postgres /var/run/postgresql
+fi
+
 if [ "$(id -u)" = "0" ] && [ ! -f "$PGDATA/PG_VERSION" ]; then
-  mkdir -p "$PGDATA" /var/run/postgresql
-  chown -R postgres:postgres "$PGDATA" /var/run/postgresql
+  mkdir -p "$PGDATA"
+  chown -R postgres:postgres "$PGDATA"
   gosu postgres initdb -D "$PGDATA" -U "$POSTGRES_USER" \
     --auth-local=trust --auth-host=scram-sha-256 --encoding=UTF8
   # initdb only writes pg_hba host entries for loopback; the app
