@@ -160,10 +160,15 @@ jobs:
           # dotfiles, and the riscv app build COPYs app/.ruby-version
           # (audiobookshelf/karakeep hit the same trap with .next).
           tar -czf dawarich-context.tar.gz -C . build
-          tar -tzf dawarich-context.tar.gz | grep -qx 'build/app/.ruby-version' || {
+          # Grep a saved listing, not the pipe: grep -q exits on the
+          # first match, tar then dies with a write error on the closed
+          # pipe, and pipefail reports that as a missing file.
+          tar -tzf dawarich-context.tar.gz > dawarich-context.list
+          grep -qx 'build/app/.ruby-version' dawarich-context.list || {
             echo "::error::context tarball missing build/app/.ruby-version" >&2; exit 1; }
-          tar -tzf dawarich-context.tar.gz | grep -qx 'build/app/Gemfile' || {
+          grep -qx 'build/app/Gemfile' dawarich-context.list || {
             echo "::error::context tarball missing build/app/Gemfile" >&2; exit 1; }
+          rm dawarich-context.list
           ls -lh dawarich-context.tar.gz
       - uses: actions/upload-artifact@v7
         with:
