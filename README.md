@@ -35,3 +35,8 @@ before anyone touches the board.
 ## Images
 
 `ghcr.io/androoideka/<svc>-riscv64:<upstream-tag>` (public).
+
+Dawarich publishes four images per tag: `dawarich-riscv64` (web),
+`dawarich-db-riscv64`, `dawarich-redis-riscv64`,
+`dawarich-sidekiq-riscv64` (the app base is a local intermediate,
+never pushed).

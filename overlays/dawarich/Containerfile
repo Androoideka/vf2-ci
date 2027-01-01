@@ -1,0 +1,60 @@
+# Dawarich app (base) for riscv64 — built natively on the RISE riscv64
+# CI runner (see .github/workflows/dawarich.yml); not published, the
+# web/sidekiq images are built FROM it in the same job.
+#
+# Upstream's image is Debian ruby:4.0.10-slim (no riscv64 Debian), so
+# this is Alpine 3.25 instead: ruby 4.0.10 matches upstream's pin
+# exactly, and apk ships every native dep on riscv64 (postgresql18-
+# client, geos, imagemagick, gosu...). tzf2 builds from source via
+# rb-sys (Rust), so rust/cargo + clang/llvm-dev are in the build (and
+# stay in the runtime image — single stage, keep it simple).
+#
+# Assets are precompiled on the x86_64 CI runner (Containerfile.assets)
+# and staged as app/public_dist by the workflow — this build never runs
+# assets:precompile. Two thin images (Containerfile.web /
+# Containerfile.sidekiq) add the upstream entrypoints + command.
+# The poster renderer (maplibre-native, Node 22, x64/arm64 only) is
+# unavailable on riscv64: poster creation errors, the rest of the app
+# is unaffected.
+FROM docker.io/library/alpine:3.25
+
+ENV APP_PATH=/var/app \
+    BUNDLE_PATH=/usr/local/bundle/gems \
+    RAILS_ENV=production \
+    RAILS_LOG_TO_STDOUT=true \
+    RAILS_PORT=3000 \
+    RUBY_YJIT_ENABLE=1 \
+    LIBCLANG_PATH=/usr/lib
+
+RUN apk add --no-cache \
+      ruby ruby-dev build-base git cmake \
+      curl wget ca-certificates tzdata \
+      imagemagick gosu \
+      postgresql18-client libpq-dev \
+      libxml2-dev libxslt-dev zlib-dev \
+      geos geos-dev \
+      rust cargo clang llvm-dev clang23-libclang \
+    && gem install --no-document bundler -v 4.0.20
+
+WORKDIR $APP_PATH
+
+COPY app/Gemfile app/Gemfile.lock app/.ruby-version ./
+RUN bundle config set --local path "$BUNDLE_PATH" \
+    && bundle config set --local without 'development test' \
+    && bundle install --jobs 2 --retry 3 \
+    && rm -rf "$BUNDLE_PATH"/ruby/*/cache/*.gem \
+       "$BUNDLE_PATH"/ruby/*/gems/*/ext/*/.rb-sys \
+       "$BUNDLE_PATH"/ruby/*/gems/*/ext/*/target
+
+COPY app/ ./
+RUN mkdir -p tmp/pids tmp/cache tmp/sockets \
+    && chmod -R 777 tmp
+
+COPY app/docker/web-entrypoint.sh app/docker/sidekiq-entrypoint.sh \
+     app/docker/entrypoint-env-guard.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/web-entrypoint.sh \
+             /usr/local/bin/sidekiq-entrypoint.sh \
+             /usr/local/bin/entrypoint-env-guard.sh
+
+EXPOSE 3000
+STOPSIGNAL SIGINT

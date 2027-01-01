@@ -1,0 +1,6 @@
+ARG TAG
+# Built in the riscv job after the local base image (Containerfile).
+FROM localhost/dawarich-base:${TAG}
+
+ENTRYPOINT ["/usr/local/bin/sidekiq-entrypoint.sh"]
+CMD ["sidekiq"]

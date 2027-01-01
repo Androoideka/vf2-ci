@@ -1,0 +1,9 @@
+# Dawarich Redis on Alpine 3.25, riscv64. Cache + Sidekiq queue only;
+# no persistence (upstream compose: --appendonly no), so no volume.
+FROM docker.io/library/alpine:3.25
+
+RUN apk add --no-cache redis ca-certificates tzdata
+
+EXPOSE 6379
+
+CMD ["redis-server", "--save", "900", "1", "--save", "300", "10", "--appendonly", "no"]

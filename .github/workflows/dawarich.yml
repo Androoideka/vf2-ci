@@ -1,0 +1,337 @@
+# Dawarich riscv64 images: x86_64 asset precompile + native riscv64 builds.
+#
+#   x86 job (ubuntu-24.04):         clone upstream @ tag, precompile the
+#                                   CSS/JS assets (Containerfile.assets:
+#                                   tailwindcss-rails downloads a standalone
+#                                   binary with no riscv64 release; the
+#                                   output is plain static files), and
+#                                   assemble the riscv build context.
+#   riscv job (ubuntu-24.04-riscv): build all four images natively
+#                                   (PostGIS, Redis, the Alpine app base
+#                                   with native gems incl. the tzf2 Rust
+#                                   build, then web + sidekiq FROM the
+#                                   local base), smoke-test the stack,
+#                                   push to GHCR.
+#
+# Four images per tag (the app base is a local intermediate only, never
+# published): ghcr.io/androoideka/dawarich-riscv64 (web),
+# dawarich-db-riscv64, dawarich-redis-riscv64, dawarich-sidekiq-riscv64.
+# The skip check requires all four manifests, so a partially-pushed tag
+# rebuilds instead of being skipped.
+#
+# Schedule: Mon + Fri 04:41 UTC (twice-weekly poll, staggered against
+# vaultwarden's Mon + Thu 04:17, audiobookshelf's Tue + Fri 04:23,
+# karakeep's Sun + Wed 04:35 and pocketid's Wed + Sat 04:29; builds only
+# on a new upstream tag). workflow_dispatch takes an explicit version for
+# manual builds, pins, and rollbacks. Upstream tags are bare X.Y.Z
+# (no v prefix); the image tags keep that form.
+name: dawarich
+
+on:
+  schedule:
+    - cron: '41 4 * * 1,5'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Dawarich version (X.Y.Z, no v prefix). Empty = latest.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: dawarich-riscv64
+  cancel-in-progress: false
+
+env:
+  IMAGE_WEB: ghcr.io/androoideka/dawarich-riscv64
+  IMAGE_DB: ghcr.io/androoideka/dawarich-db-riscv64
+  IMAGE_REDIS: ghcr.io/androoideka/dawarich-redis-riscv64
+  IMAGE_SIDEKIQ: ghcr.io/androoideka/dawarich-sidekiq-riscv64
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      skip: ${{ steps.exists.outputs.skip }}
+    steps:
+      - name: Resolve version
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          latest_tag() { # highest X.Y.Z upstream tag
+            git ls-remote --tags --refs https://github.com/Freika/dawarich.git \
+              | awk -F/ 'NF == 3 {print $NF}' \
+              | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1
+          }
+          TAG="${INPUT_VERSION:-$(latest_tag)}"
+          if ! [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::could not resolve dawarich tag (got '$TAG')" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "dawarich $TAG"
+
+      - name: Skip if GHCR already has all four images for this tag
+        id: exists
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+          missing=
+          for IMAGE in "$IMAGE_WEB" "$IMAGE_DB" "$IMAGE_REDIS" "$IMAGE_SIDEKIQ"; do
+            if ! docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+              missing="$missing $IMAGE:$TAG"
+            fi
+          done
+          if [ -z "$missing" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "all four dawarich images for $TAG already published — skipping"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "missing:$missing — building"
+          fi
+
+  build-x86:
+    needs: resolve
+    if: needs.resolve.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          path: vf2-ci
+      - uses: actions/checkout@v7
+        with:
+          repository: Freika/dawarich
+          ref: ${{ needs.resolve.outputs.tag }}
+          path: src
+          fetch-depth: 1
+      - name: Precompile assets (x86_64)
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 \
+            -t "localhost/dawarich-assets:$TAG" \
+            -f vf2-ci/overlays/dawarich/Containerfile.assets src
+          mkdir -p assets
+          docker run --rm "localhost/dawarich-assets:$TAG" \
+            sh -c 'tar -cf - -C /var/app public_dist' \
+            | tar -xf - -C assets
+          [ -d assets/public_dist/assets ] || {
+            echo "::error::assets precompile produced no assets/public_dist/assets" >&2; exit 1; }
+          [ -n "$(find assets/public_dist -type f | head -1)" ] || {
+            echo "::error::assets/public_dist is empty" >&2; exit 1; }
+          find assets/public_dist -type f | wc -l
+      - name: Assemble build context
+        run: |
+          set -euo pipefail
+          mkdir -p build/app
+          # Source minus host leftovers, same exclusions as the legacy
+          # board deploy; public_dist then overlays app/ (the riscv app
+          # build copies app/ verbatim and never runs assets:precompile).
+          tar -C src --exclude=.git --exclude=node_modules --exclude=tmp --exclude=log \
+            -cf - . | tar -C build/app -xf -
+          tar -C assets -cf - . | tar -C build/app -xf -
+          cp vf2-ci/overlays/dawarich/Containerfile \
+             vf2-ci/overlays/dawarich/Containerfile.web \
+             vf2-ci/overlays/dawarich/Containerfile.sidekiq \
+             vf2-ci/overlays/dawarich/Containerfile.db \
+             vf2-ci/overlays/dawarich/Containerfile.redis \
+             vf2-ci/overlays/dawarich/postgres-entrypoint.sh build/
+          [ -f build/app/Gemfile ] || { echo "::error::context missing app/Gemfile" >&2; exit 1; }
+          [ -d build/app/public_dist ] || { echo "::error::context missing app/public_dist" >&2; exit 1; }
+          [ -f build/app/docker/web-entrypoint.sh ] || {
+            echo "::error::context missing app/docker/web-entrypoint.sh" >&2; exit 1; }
+          ls -lh build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dawarich-context-${{ needs.resolve.outputs.tag }}
+          path: build/
+          retention-days: 1
+          if-no-files-found: error
+
+  build-riscv:
+    needs: [resolve, build-x86]
+    if: needs.resolve.outputs.skip != 'true'
+    runs-on: ubuntu-24.04-riscv
+    timeout-minutes: 240
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dawarich-context-${{ needs.resolve.outputs.tag }}
+          path: build
+      - name: Build db image (native riscv64)
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker build --platform linux/riscv64 \
+            -f build/Containerfile.db -t "$IMAGE_DB:$TAG" build
+      - name: Build redis image (native riscv64)
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker build --platform linux/riscv64 \
+            -f build/Containerfile.redis -t "$IMAGE_REDIS:$TAG" build
+      - name: Build app base image (native riscv64)
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Long pole: bundle install with native gems (tzf2 compiles
+          # Rust via rb-sys). Local tag only — web/sidekiq build FROM it
+          # in the next steps; it is never pushed.
+          docker build --platform linux/riscv64 \
+            -f build/Containerfile -t "localhost/dawarich-base:$TAG" build
+      - name: Build web image (native riscv64)
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker build --platform linux/riscv64 --build-arg "TAG=$TAG" \
+            -f build/Containerfile.web -t "$IMAGE_WEB:$TAG" build
+      - name: Build sidekiq image (native riscv64)
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker build --platform linux/riscv64 --build-arg "TAG=$TAG" \
+            -f build/Containerfile.sidekiq -t "$IMAGE_SIDEKIQ:$TAG" build
+      - name: Smoke test (db + redis + web + sidekiq)
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          NET=dawarich-smoke
+          cleanup() {
+            docker rm -f dawarich-smoke-db dawarich-smoke-redis \
+                         dawarich-smoke-web dawarich-smoke-sidekiq \
+              >/dev/null 2>&1 || true
+            docker network rm "$NET" >/dev/null 2>&1 || true
+            docker volume rm dawarich-smoke-public dawarich-smoke-storage \
+                             dawarich-smoke-watched >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker network create "$NET"
+          docker run -d --name dawarich-smoke-db --network "$NET" \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=smoke-test-db-password \
+            -e POSTGRES_DB=dawarich \
+            "$IMAGE_DB:$TAG"
+          docker run -d --name dawarich-smoke-redis --network "$NET" \
+            "$IMAGE_REDIS:$TAG"
+
+          ok=
+          for _ in $(seq 1 60); do
+            if docker exec dawarich-smoke-db pg_isready -U postgres -d dawarich >/dev/null 2>&1; then
+              ok=1; break
+            fi
+            sleep 2
+          done
+          [ -n "$ok" ] || {
+            echo "::error::dawarich-db did not become ready" >&2
+            docker logs dawarich-smoke-db >&2 || true
+            exit 1
+          }
+          [ "$(docker exec dawarich-smoke-redis redis-cli ping)" = "PONG" ] || {
+            echo "::error::redis did not answer PING" >&2
+            docker logs dawarich-smoke-redis >&2 || true
+            exit 1
+          }
+
+          # Throwaway smoke secrets only. No PUID/PGID: the entrypoints
+          # then keep running as root, like the other smoke tests here.
+          docker run -d --name dawarich-smoke-web --network "$NET" \
+            -p 127.0.0.1:18001:3000 \
+            -e RAILS_ENV=production \
+            -e DATABASE_HOST=dawarich-smoke-db -e DATABASE_PORT=5432 \
+            -e DATABASE_NAME=dawarich -e DATABASE_USERNAME=postgres \
+            -e DATABASE_PASSWORD=smoke-test-db-password \
+            -e REDIS_URL=redis://dawarich-smoke-redis:6379 \
+            -e SECRET_KEY_BASE=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+            -e APPLICATION_HOSTS=localhost,127.0.0.1,::1 \
+            -e APPLICATION_PROTOCOL=http \
+            -e TIME_ZONE=Europe/Belgrade -e SELF_HOSTED=true -e STORE_GEODATA=true \
+            -e BACKGROUND_PROCESSING_CONCURRENCY=2 -e WEB_CONCURRENCY=0 \
+            -v dawarich-smoke-public:/var/app/public \
+            -v dawarich-smoke-storage:/var/app/storage \
+            -v dawarich-smoke-watched:/var/app/tmp/imports/watched \
+            "$IMAGE_WEB:$TAG"
+
+          # /api/v1/ready, not /health: index just returns ok, ready also
+          # checks SELECT 1 and a redis PING. First boot runs migrations
+          # + data:migrate + seed, so allow 10 min (as board-deploy did).
+          ok=
+          for _ in $(seq 1 60); do
+            if curl -fsS --max-time 5 http://127.0.0.1:18001/api/v1/ready >/dev/null 2>&1; then
+              ok=1; break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' dawarich-smoke-web 2>/dev/null || echo false)" != "true" ]; then
+              echo "::error::dawarich-smoke-web exited before serving /api/v1/ready" >&2
+              docker logs dawarich-smoke-web >&2 || true
+              exit 1
+            fi
+            sleep 10
+          done
+          [ -n "$ok" ] || {
+            echo "::error::dawarich web did not serve /api/v1/ready in 10 min" >&2
+            docker logs dawarich-smoke-web >&2 || true
+            exit 1
+          }
+          echo "web smoke ok"
+
+          # Sidekiq's entrypoint waits for the db and aborts on pending
+          # migrations, so a running container proves the worker image
+          # boots against the migrated database.
+          docker run -d --name dawarich-smoke-sidekiq --network "$NET" \
+            -e RAILS_ENV=production \
+            -e DATABASE_HOST=dawarich-smoke-db -e DATABASE_PORT=5432 \
+            -e DATABASE_NAME=dawarich -e DATABASE_USERNAME=postgres \
+            -e DATABASE_PASSWORD=smoke-test-db-password \
+            -e REDIS_URL=redis://dawarich-smoke-redis:6379 \
+            -e SECRET_KEY_BASE=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+            -e APPLICATION_HOSTS=localhost,127.0.0.1,::1 \
+            -e APPLICATION_PROTOCOL=http \
+            -e TIME_ZONE=Europe/Belgrade -e SELF_HOSTED=true -e STORE_GEODATA=true \
+            -e BACKGROUND_PROCESSING_CONCURRENCY=2 -e WEB_CONCURRENCY=0 \
+            -v dawarich-smoke-public:/var/app/public \
+            -v dawarich-smoke-storage:/var/app/storage \
+            -v dawarich-smoke-watched:/var/app/tmp/imports/watched \
+            "$IMAGE_SIDEKIQ:$TAG"
+          sleep 30
+          if [ "$(docker inspect -f '{{.State.Running}}' dawarich-smoke-sidekiq 2>/dev/null || echo false)" != "true" ]; then
+            echo "::error::dawarich-sidekiq exited" >&2
+            docker logs dawarich-smoke-sidekiq >&2 || true
+            exit 1
+          fi
+          docker logs dawarich-smoke-sidekiq | tail -20
+          echo "sidekiq smoke ok"
+      - name: Push to GHCR
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+          docker push "$IMAGE_WEB:$TAG"
+          docker push "$IMAGE_DB:$TAG"
+          docker push "$IMAGE_REDIS:$TAG"
+          docker push "$IMAGE_SIDEKIQ:$TAG"
+          {
+            echo "Published $IMAGE_WEB:$TAG"
+            echo "Published $IMAGE_DB:$TAG"
+            echo "Published $IMAGE_REDIS:$TAG"
+            echo "Published $IMAGE_SIDEKIQ:$TAG"
+          } >> "$GITHUB_STEP_SUMMARY"

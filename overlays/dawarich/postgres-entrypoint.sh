@@ -1,0 +1,30 @@
+#!/bin/sh
+# Dawarich database entrypoint (Alpine postgresql18 + postgis, riscv64).
+#
+# First boot only: initdb as the postgres user (uid 70), set the
+# POSTGRES_PASSWORD on a temporary unix-socket-only server, then stop it.
+# Subsequent boots skip straight to the foreground server. Trust is
+# local-only; host connections require scram-sha-256. The container
+# reaches the network only via the dawarich-net podman network (no
+# published port), and the app's first migration enables postgis.
+set -e
+
+PGDATA=${PGDATA:-/var/lib/postgresql/data}
+POSTGRES_USER=${POSTGRES_USER:-postgres}
+POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-}
+export PGDATA POSTGRES_USER POSTGRES_PASSWORD
+
+if [ "$(id -u)" = "0" ] && [ ! -f "$PGDATA/PG_VERSION" ]; then
+  mkdir -p "$PGDATA" /var/run/postgresql
+  chown -R postgres:postgres "$PGDATA" /var/run/postgresql
+  gosu postgres initdb -D "$PGDATA" -U "$POSTGRES_USER" \
+    --auth-local=trust --auth-host=scram-sha-256 --encoding=UTF8
+  if [ -n "$POSTGRES_PASSWORD" ]; then
+    gosu postgres pg_ctl -D "$PGDATA" -o "-c listen_addresses='' -k /var/run/postgresql" -w start
+    gosu postgres psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname template1 \
+      -c "ALTER USER \"$POSTGRES_USER\" WITH PASSWORD '$POSTGRES_PASSWORD';"
+    gosu postgres pg_ctl -D "$PGDATA" -m fast -w stop
+  fi
+fi
+
+exec gosu postgres postgres -D "$PGDATA"

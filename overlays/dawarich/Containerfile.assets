@@ -1,0 +1,52 @@
+# Dawarich assets precompile — built on the x86_64 CI runner only
+# (build-x86 job, see .github/workflows/dawarich.yml).
+#
+# Why x86_64: tailwindcss-rails downloads a standalone executable at
+# assets:precompile, and upstream publishes linux-x64 / linux-arm64 /
+# arm/v7 builds only — no riscv64. The output (public_dist, the digested
+# assets) is plain static files, identical on any architecture, so the riscv64
+# image just copies it in and never runs assets:precompile (same
+# split as karakeep's host `next build`).
+#
+# Mirrors upstream docker/Dockerfile's build stage @ 1.26.6 (ruby
+# 4.0.10-slim + node 22 from the official image, npm ci, BUNDLE_PATH
+# under /usr/local/bundle), minus the poster renderer: its maplibre-
+# native binding is x64/arm64-only and the riscv64 build skips it too.
+FROM docker.io/library/node:22.24.0-bookworm-slim AS node
+
+FROM docker.io/library/ruby:4.0.10-slim
+
+ENV APP_PATH=/var/app \
+    BUNDLE_PATH=/usr/local/bundle/gems
+
+RUN apt-get update -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       build-essential git libpq-dev libxml2-dev libxslt-dev \
+       libyaml-dev zlib1g-dev libgeos-dev libgeos++-dev cmake \
+       ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+WORKDIR $APP_PATH
+
+COPY Gemfile Gemfile.lock .ruby-version ./
+RUN bundle config set --local path "$BUNDLE_PATH" \
+    && bundle config set --local without 'development test' \
+    && bundle install --jobs 4 --retry 3 \
+    && rm -rf "$BUNDLE_PATH"/ruby/*/cache/*.gem
+
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund && rm -rf ~/.npm
+
+COPY . ./
+RUN SECRET_KEY_BASE_DUMMY=1 bundle exec rake assets:precompile \
+    && rm -rf node_modules tmp/cache \
+    && mkdir -p tmp/pids tmp/cache tmp/sockets \
+    && chmod -R 777 tmp \
+    && cp -r public $APP_PATH/public_dist
+
+# The workflow extracts `public_dist` from this image.
