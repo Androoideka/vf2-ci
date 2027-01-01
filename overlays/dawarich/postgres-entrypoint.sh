@@ -1,5 +1,5 @@
 #!/bin/sh
-# Dawarich database entrypoint (Alpine postgresql18 + postgis, riscv64).
+# Dawarich database entrypoint (Alpine postgresql19 + postgis, riscv64).
 #
 # First boot only: initdb as the postgres user (uid 70), set the
 # POSTGRES_PASSWORD on a temporary unix-socket-only server, then stop it.
@@ -24,10 +24,19 @@ if [ "$(id -u)" = "0" ] && [ ! -f "$PGDATA/PG_VERSION" ]; then
   # the network is podman-internal, no published port).
   echo "host all all 0.0.0.0/0 scram-sha-256" >> "$PGDATA/pg_hba.conf"
   echo "host all all ::0/0 scram-sha-256" >> "$PGDATA/pg_hba.conf"
-  if [ -n "$POSTGRES_PASSWORD" ]; then
+  # Temp socket-only server for first-boot setup: set the password
+  # and create POSTGRES_DB (the official postgres image does both;
+  # without the latter, the web entrypoint's one-shot createdb races
+  # initdb and the database never gets created).
+  if [ -n "$POSTGRES_PASSWORD" ] || [ -n "$POSTGRES_DB" ]; then
     gosu postgres pg_ctl -D "$PGDATA" -o "-c listen_addresses='' -k /var/run/postgresql" -w start
-    gosu postgres psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname template1 \
-      -c "ALTER USER \"$POSTGRES_USER\" WITH PASSWORD '$POSTGRES_PASSWORD';"
+    if [ -n "$POSTGRES_PASSWORD" ]; then
+      gosu postgres psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname template1 \
+        -c "ALTER USER \"$POSTGRES_USER\" WITH PASSWORD '$POSTGRES_PASSWORD';"
+    fi
+    if [ -n "$POSTGRES_DB" ] && [ "$POSTGRES_DB" != "$POSTGRES_USER" ]; then
+      gosu postgres createdb --username "$POSTGRES_USER" "$POSTGRES_DB" 2>/dev/null || true
+    fi
     gosu postgres pg_ctl -D "$PGDATA" -m fast -w stop
   fi
 fi
