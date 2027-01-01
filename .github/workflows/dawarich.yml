@@ -287,8 +287,20 @@ jobs:
             docker logs dawarich-smoke-db >&2 || true
             exit 1
           }
-          [ "$(docker exec dawarich-smoke-redis redis-cli ping)" = "PONG" ] || {
-            echo "::error::redis did not answer PING" >&2
+          # Cross-container ping, not `docker exec` inside redis: the
+          # loopback check passes even when protected mode rejects the
+          # app's container-IP connection (accept-then-reset, which
+          # surfaced as Connection reset by peer during db:migrate).
+          ok=
+          for _ in $(seq 1 30); do
+            if [ "$(docker run --rm --network "$NET" --entrypoint redis-cli \
+                   "$IMAGE_REDIS:$TAG" -h dawarich-smoke-redis ping 2>/dev/null)" = "PONG" ]; then
+              ok=1; break
+            fi
+            sleep 2
+          done
+          [ -n "$ok" ] || {
+            echo "::error::redis did not answer PING from another container" >&2
             docker logs dawarich-smoke-redis >&2 || true
             exit 1
           }
