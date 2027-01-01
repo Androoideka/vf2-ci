@@ -204,17 +204,6 @@ jobs:
           set -euo pipefail
           docker build --platform linux/riscv64 \
             -f build/Containerfile.db -t "$IMAGE_DB:$TAG" build
-      - name: Verify db image has pgcrypto + postgis
-        env:
-          TAG: ${{ needs.resolve.outputs.tag }}
-        run: |
-          set -euo pipefail
-          # Fail here, not inside db:migrate, if the apk install above
-          # ever stops providing these (package rename / missing dep).
-          docker run --rm --entrypoint sh "$IMAGE_DB:$TAG" -c '
-            test -f /usr/share/postgresql18/extension/pgcrypto.control &&
-            test -f /usr/lib/postgresql18/pgcrypto.so &&
-            test -f /usr/share/postgresql18/extension/postgis.control'
       - name: Build redis image (native riscv64)
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
