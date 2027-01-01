@@ -39,10 +39,14 @@ RUN apk add --no-cache \
 WORKDIR $APP_PATH
 
 COPY app/Gemfile app/Gemfile.lock app/.ruby-version ./
+# frozen only after install: the riscv install must be able to
+# update Gemfile.lock with the riscv64-linux-musl platform. At
+# runtime, frozen stops bundler writing the root-owned lockfile
+# after the PUID drop.
 RUN bundle config set --local path "$BUNDLE_PATH" \
     && bundle config set --local without 'development test' \
-    && bundle config set --local frozen true \
     && bundle install --jobs 2 --retry 3 \
+    && bundle config set --local frozen true \
     && rm -rf "$BUNDLE_PATH"/ruby/*/cache/*.gem \
        "$BUNDLE_PATH"/ruby/*/gems/*/ext/*/.rb-sys \
        "$BUNDLE_PATH"/ruby/*/gems/*/ext/*/target
