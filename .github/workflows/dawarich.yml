@@ -250,6 +250,16 @@ jobs:
                              dawarich-smoke-watched >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
+          # On any failure, show every container's state — the web logs
+          # alone can't tell whether db/redis died underneath it (e.g.
+          # a data migration enqueueing to a dead Redis).
+          dump_all() {
+            for c in dawarich-smoke-web dawarich-smoke-sidekiq \
+                     dawarich-smoke-db dawarich-smoke-redis; do
+              echo "=== $c (running: $(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null || echo '?')) ===" >&2
+              docker logs "$c" >&2 || true
+            done
+          }
 
           docker network create "$NET"
           docker run -d --name dawarich-smoke-db --network "$NET" \
@@ -312,14 +322,14 @@ jobs:
             fi
             if [ "$(docker inspect -f '{{.State.Running}}' dawarich-smoke-web 2>/dev/null || echo false)" != "true" ]; then
               echo "::error::dawarich-smoke-web exited before serving /api/v1/ready" >&2
-              docker logs dawarich-smoke-web >&2 || true
+              dump_all
               exit 1
             fi
             sleep 10
           done
           [ -n "$ok" ] || {
             echo "::error::dawarich web did not serve /api/v1/ready in 10 min" >&2
-            docker logs dawarich-smoke-web >&2 || true
+            dump_all
             exit 1
           }
           echo "web smoke ok"
@@ -345,7 +355,7 @@ jobs:
           sleep 30
           if [ "$(docker inspect -f '{{.State.Running}}' dawarich-smoke-sidekiq 2>/dev/null || echo false)" != "true" ]; then
             echo "::error::dawarich-sidekiq exited" >&2
-            docker logs dawarich-smoke-sidekiq >&2 || true
+            dump_all
             exit 1
           fi
           docker logs dawarich-smoke-sidekiq | tail -20
