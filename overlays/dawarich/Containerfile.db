@@ -4,7 +4,9 @@
 # migration enables the postgis extension itself.
 FROM docker.io/library/alpine:3.25
 
-RUN apk add --no-cache postgresql18 postgis gosu ca-certificates tzdata
+# postgresql18-contrib: pgcrypto (app migration enable_extension "pgcrypto";
+# postgis alone does not pull it in).
+RUN apk add --no-cache postgresql18 postgresql18-contrib postgis gosu ca-certificates tzdata
 
 ENV PGDATA=/var/lib/postgresql/data
 
