@@ -296,9 +296,6 @@ jobs:
             -e APPLICATION_PROTOCOL=http \
             -e TIME_ZONE=Europe/Belgrade -e SELF_HOSTED=true -e STORE_GEODATA=true \
             -e BACKGROUND_PROCESSING_CONCURRENCY=2 -e WEB_CONCURRENCY=0 \
-            # PUID/PGID as on the board: the entrypoints drop to uid
-            # 1000, which exercises the asset sync and bundler
-            # lockfile paths that running as root never hits.
             -e PUID=1000 -e PGID=1000 \
             -v dawarich-smoke-public:/var/app/public \
             -v dawarich-smoke-storage:/var/app/storage \
@@ -341,9 +338,6 @@ jobs:
             -e APPLICATION_PROTOCOL=http \
             -e TIME_ZONE=Europe/Belgrade -e SELF_HOSTED=true -e STORE_GEODATA=true \
             -e BACKGROUND_PROCESSING_CONCURRENCY=2 -e WEB_CONCURRENCY=0 \
-            # PUID/PGID as on the board: the entrypoints drop to uid
-            # 1000, which exercises the asset sync and bundler
-            # lockfile paths that running as root never hits.
             -e PUID=1000 -e PGID=1000 \
             -v dawarich-smoke-public:/var/app/public \
             -v dawarich-smoke-storage:/var/app/storage \
