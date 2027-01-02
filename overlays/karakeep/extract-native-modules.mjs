@@ -1,7 +1,7 @@
-// Extract riscv64 native modules from the board's staging pnpm tree
+// Extract riscv64 native modules from the riscv CI job's pnpm tree
 // into a flat layout for the assembly image (see Containerfile).
 //
-// Run from the repo root inside the board's native build container:
+// Run from the repo root inside the riscv native build container:
 //   node extract-native-modules.mjs /out/native-modules
 //
 // Resolves each package through the app contexts (pnpm symlinks),
@@ -33,6 +33,7 @@ const targets = [
 
 fs.mkdirSync(outDir, { recursive: true });
 const copied = new Set();
+const missing = [];
 
 function copyTree(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
@@ -49,10 +50,15 @@ for (const name of targets) {
       break;
     } catch { /* try next context */ }
   }
-  if (!real || copied.has(real)) continue;
+  if (!real) { missing.push(name); continue; }
+  if (copied.has(real)) continue;
   copied.add(real);
   copyTree(real, path.join(outDir, name));
   console.log(`native: ${name} <- ${real}`);
 }
 
+if (missing.length) {
+  console.error(`native: missing targets (upstream dependency renamed/dropped?): ${missing.join(', ')}`);
+  process.exit(1);
+}
 console.log('native: extraction complete');

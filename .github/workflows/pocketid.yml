@@ -14,7 +14,8 @@
 # Frontend/backend steps mirror upstream docker/Dockerfile and
 # .goreleaser.yaml (vp install + vp -C frontend run build, which
 # writes backend/frontend/dist by default; the Go image is
-# golang:<go.mod version>-alpine, derived at build time; -tags nomsgpack + -w -s as of 3.6.0). The
+# golang:<go.mod version>-alpine and the build args come from
+# .goreleaser.yaml, both derived at build time). The
 # vite-plus image is read from upstream's Dockerfile, not pinned
 # here, since it tracks upstream's pnpm catalog. The version ldflag targets
 # backend/internal/version.Current (upstream's current symbol;
@@ -151,10 +152,71 @@ jobs:
             exit 1
           fi
           echo "go toolchain: golang:$GO_VERSION-alpine"
+          # Build args from upstream .goreleaser.yaml (first builds
+          # entry: ldflags / tags / flags), with {{ .Version }}
+          # substituted. Parsed here, not pinned in this workflow:
+          # a hardcoded -X symbol or tag goes stale silently, and
+          # the Verify version step is then the only guard.
+          GOR_ARGS="$(python3 - <<'PYEOF'
+          import os, re, sys
+          version = os.environ["VERSION"]
+          sections, current = {}, None
+          in_builds = in_first = False
+          for line in open("src/.goreleaser.yaml"):
+              if line.startswith("builds:"):
+                  in_builds = True
+                  continue
+              if not in_builds or line and not line[0].isspace():
+                  in_builds = False
+                  continue
+              if re.match(r"^  - ", line):
+                  if in_first:
+                      break
+                  in_first = True
+                  current = None
+                  continue
+              if not in_first:
+                  continue
+              m = re.match(r"^    (ldflags|tags|flags):\s*$", line)
+              if m:
+                  current = m.group(1)
+                  sections.setdefault(current, [])
+                  continue
+              m = re.match(r"^      -\s*(.+?)\s*$", line)
+              if m and current:
+                  v = m.group(1).strip()
+                  if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                      v = v[1:-1]
+                  sections[current].append(v)
+          for k in ("ldflags", "tags", "flags"):
+              if not sections.get(k):
+                  sys.exit(f"::error::no {k} in first builds entry of src/.goreleaser.yaml")
+          def sub(v):
+              return v.replace("{{ .Version }}", version).replace("{{.Version}}", version)
+          print("TAGS=" + ",".join(sections["tags"]))
+          print("LDFLAGS=" + " ".join(sub(v) for v in sections["ldflags"]))
+          print("FLAGS=" + " ".join(sub(v) for v in sections["flags"]))
+          PYEOF
+          )"
+          while IFS='=' read -r _k _v; do
+            case "$_k" in
+              TAGS) GO_TAGS="$_v" ;;
+              LDFLAGS) GO_LDFLAGS="$_v" ;;
+              FLAGS) GO_FLAGS="$_v" ;;
+            esac
+          done <<EOF
+          $GOR_ARGS
+          EOF
+          [ -n "$GO_LDFLAGS" ] && [ -n "$GO_FLAGS" ] || {
+            echo "::error::could not parse build args from src/.goreleaser.yaml" >&2
+            exit 1
+          }
+          echo "go build: -tags $GO_TAGS -ldflags $GO_LDFLAGS $GO_FLAGS"
           docker run --rm -v "$PWD/src:/build" -w /build/backend/cmd \
-            -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH=riscv64 -e VERSION="$VERSION" \
+            -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH=riscv64 \
+            -e GO_TAGS="$GO_TAGS" -e GO_LDFLAGS="$GO_LDFLAGS" -e GO_FLAGS="$GO_FLAGS" \
             "docker.io/library/golang:$GO_VERSION-alpine" \
-            sh -c 'go build -tags nomsgpack -trimpath -ldflags="-w -s -X github.com/pocket-id/pocket-id/backend/internal/version.Current=$VERSION -buildid=$VERSION" -o /build/pocket-id .'
+            sh -c 'go build -tags "$GO_TAGS" $GO_FLAGS -ldflags="$GO_LDFLAGS" -o /build/pocket-id .'
           [ -x src/pocket-id ] || {
             echo "::error::go build produced no src/pocket-id" >&2
             exit 1

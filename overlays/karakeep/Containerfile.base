@@ -19,8 +19,12 @@
 # stock npm layout and fails under Fedora's split packaging).
 FROM ghcr.io/androoideka/fedora45-riscv64-base:20261022
 
-RUN dnf -y install --nodocs nodejs24 nodejs24-npm gcc-c++ make python3 \
+# Required build-arg (set in .github/workflows/karakeep.yml): the
+# single pnpm pin shared by both build stages.
+ARG PNPM_VERSION
+RUN [ -n "$PNPM_VERSION" ] \
+    && dnf -y install --nodocs nodejs24 nodejs24-npm gcc-c++ make python3 \
     && dnf clean all \
     && ln -sf node-24 /usr/bin/node \
     && ln -sf ../lib/node_modules_24/npm/bin/npm-cli.js /usr/bin/npm \
-    && npm install -g pnpm@11.28.9
+    && npm install -g "pnpm@$PNPM_VERSION"

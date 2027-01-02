@@ -36,8 +36,12 @@
 # default); the host only ships the tsdown output (dist/).
 FROM alpine:3.24
 
-RUN apk add --no-cache nodejs npm python3 make g++ linux-headers \
-    && npm install -g pnpm@11.28.9
+# Required build-arg (set in .github/workflows/karakeep.yml): the
+# single pnpm pin shared by both build stages.
+ARG PNPM_VERSION
+RUN [ -n "$PNPM_VERSION" ] \
+    && apk add --no-cache nodejs npm python3 make g++ linux-headers \
+    && npm install -g "pnpm@$PNPM_VERSION"
 
 WORKDIR /src
 COPY . .

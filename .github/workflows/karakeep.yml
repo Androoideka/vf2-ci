@@ -68,6 +68,9 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/androoideka/karakeep-riscv64
+  # Single pnpm pin for both the x86 artifacts build and the
+  # riscv native base; the Containerfiles take it as a build-arg.
+  PNPM_VERSION: "11.28.9"
 
 jobs:
   resolve:
@@ -157,6 +160,7 @@ jobs:
           # workers-dist}. Ship it as a tarball: the standalone tree
           # contains .next dotfiles, which upload-artifact drops.
           docker build --platform linux/amd64 \
+            --build-arg "PNPM_VERSION=$PNPM_VERSION" \
             -t "localhost/karakeep-artifacts:$TAG" \
             -f vf2-ci/overlays/karakeep/Containerfile.artifacts src
           mkdir -p build
@@ -186,9 +190,19 @@ jobs:
           # (~2.38), forward-compatible with Fedora 45's.
           # crates.io 403s without a User-Agent.
           mkdir -p monolith-src
+          # Verify against crates.io's published checksum: a corrupt
+          # or swapped download must fail here, not at tar/build.
+          MONOLITH_SHA256="$(curl -fsSL -A 'vf2-ci' \
+            "https://crates.io/api/v1/crates/monolith/$MONOLITH" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"].get("checksum") or "")')"
+          if ! [[ "$MONOLITH_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::could not get monolith checksum for $MONOLITH (got '$MONOLITH_SHA256')" >&2
+            exit 1
+          fi
           curl -fsSL -A 'vf2-ci' \
             "https://crates.io/api/v1/crates/monolith/$MONOLITH/download" \
             -o monolith-src/monolith.crate
+          echo "$MONOLITH_SHA256  monolith-src/monolith.crate" | sha256sum -c -
           tar -xzf monolith-src/monolith.crate -C monolith-src
           docker run --rm -v "$PWD/monolith-src:/io" \
             docker.io/messense/cargo-zigbuild:0.24 \
@@ -267,7 +281,8 @@ jobs:
           # Fedora 45 riscv64 base + nodejs24 + build tools + pnpm.
           # Always built fresh: no stale-toolchain risk from a
           # previous pipeline generation.
-          docker build -t localhost/karakeep-base \
+          docker build --build-arg "PNPM_VERSION=$PNPM_VERSION" \
+            -t localhost/karakeep-base \
             -f vf2-ci/overlays/karakeep/Containerfile.base src
       - name: Native build (riscv64)
         run: |

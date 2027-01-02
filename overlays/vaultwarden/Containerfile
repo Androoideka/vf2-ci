@@ -2,7 +2,8 @@
 # The binary is cross-compiled on an x86_64 GitHub runner
 # (see .github/workflows/vaultwarden.yml); this assembly
 # runs natively on a RISE riscv64 runner.
-FROM alpine:latest
+# alpine:3.24 matches upstream docker/Dockerfile.alpine.
+FROM docker.io/library/alpine:3.24
 RUN addgroup -g 1000 vaultwarden && adduser -u 1000 -G vaultwarden -D vaultwarden \
     && mkdir -p /data && chown vaultwarden:vaultwarden /data
 COPY entry.sh /entry.sh

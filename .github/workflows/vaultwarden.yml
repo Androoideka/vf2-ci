@@ -97,6 +97,13 @@ jobs:
           fetch-depth: 1
       - name: Cross-compile riscv64 musl binary
         run: |
+          # --features sqlite is a deliberate divergence: upstream's
+          # default (sqlite,mysql,postgresql[,enable_mimalloc])
+          # needs libpq/libmariadb/mimalloc, which a static musl
+          # riscv64 build cannot link. The messense tag is rolling
+          # (no versioned riscv tags are published); builds only
+          # run on new upstream tags, so the toolchain is current
+          # at build time.
           docker run --rm -v "$PWD/src:/src" -w /src \
             docker.io/messense/rust-musl-cross:riscv64gc-musl \
             sh -c 'rustup target add riscv64gc-unknown-linux-musl \
@@ -155,6 +162,11 @@ jobs:
           for _ in $(seq 1 30); do
             if curl -fsS --max-time 5 http://127.0.0.1:18000/ >/dev/null 2>&1; then
               ok=1; break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' vw-smoke 2>/dev/null || echo false)" != "true" ]; then
+              echo "::error::vw-smoke exited before serving HTTP" >&2
+              docker logs vw-smoke >&2 || true
+              break
             fi
             sleep 2
           done
