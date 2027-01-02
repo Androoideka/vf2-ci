@@ -50,22 +50,12 @@ COPY app/ ./
 # The COPY above overwrote Gemfile.lock with upstream's, losing the
 # riscv64-linux-musl platform the first install added. Re-install
 # (gems are already present, so this only updates the lockfile),
-# then freeze so runtime bundler never writes the root-owned
-# lockfile after the PUID drop.
-RUN bundle install --jobs 2 --retry 3 \
-    && bundle config set --local frozen true
+RUN bundle install --jobs 2 --retry 3
 RUN mkdir -p tmp/pids tmp/cache tmp/sockets \
     && chmod -R 777 tmp
 
 COPY app/docker/web-entrypoint.sh app/docker/sidekiq-entrypoint.sh \
      app/docker/entrypoint-env-guard.sh /usr/local/bin/
-# Sync via tar, not cp: after the PUID drop, BusyBox cp -r fails
-# preserving root-owned source permissions / statting existing
-# destination files on bind mounts, and set -e kills the entrypoint.
-# Tar extraction as uid 1000 never tries to chown.
-RUN sed -i 's#cp -r "$ASSETS_DIST"/\* $APP_PATH/public/#tar -C "$ASSETS_DIST" -cf - . | tar -C "$APP_PATH/public" -xf -#' \
-    /usr/local/bin/web-entrypoint.sh \
-    && grep -q 'tar -C "$ASSETS_DIST" -cf - .' /usr/local/bin/web-entrypoint.sh
 RUN chmod +x /usr/local/bin/web-entrypoint.sh \
              /usr/local/bin/sidekiq-entrypoint.sh \
              /usr/local/bin/entrypoint-env-guard.sh

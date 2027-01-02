@@ -281,9 +281,9 @@ jobs:
             "$IMAGE_REDIS:$TAG"
 
 
-          # Throwaway smoke secrets only. PUID/PGID=1000 below, as on
-          # the board: the entrypoints drop privileges, so the smoke
-          # exercises the same uid-1000 paths as production.
+          # Throwaway smoke secrets only. Runs as root, as on the
+          # board (no PUID/PGID): the entrypoints then keep running
+          # as root, like upstream's default.
           docker run -d --name dawarich-smoke-web --network "$NET" \
             -p 127.0.0.1:18001:3000 \
             -e RAILS_ENV=production \
@@ -296,7 +296,6 @@ jobs:
             -e APPLICATION_PROTOCOL=http \
             -e TIME_ZONE=Europe/Belgrade -e SELF_HOSTED=true -e STORE_GEODATA=true \
             -e BACKGROUND_PROCESSING_CONCURRENCY=2 -e WEB_CONCURRENCY=0 \
-            -e PUID=1000 -e PGID=1000 \
             -v dawarich-smoke-public:/var/app/public \
             -v dawarich-smoke-storage:/var/app/storage \
             -v dawarich-smoke-watched:/var/app/tmp/imports/watched \
@@ -338,7 +337,6 @@ jobs:
             -e APPLICATION_PROTOCOL=http \
             -e TIME_ZONE=Europe/Belgrade -e SELF_HOSTED=true -e STORE_GEODATA=true \
             -e BACKGROUND_PROCESSING_CONCURRENCY=2 -e WEB_CONCURRENCY=0 \
-            -e PUID=1000 -e PGID=1000 \
             -v dawarich-smoke-public:/var/app/public \
             -v dawarich-smoke-storage:/var/app/storage \
             -v dawarich-smoke-watched:/var/app/tmp/imports/watched \
