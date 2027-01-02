@@ -34,6 +34,14 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 WORKDIR $APP_PATH
 
 COPY Gemfile Gemfile.lock .ruby-version ./
+# Fail the build if the installed ruby does not match upstream's
+# .ruby-version: both stages copy it, but neither installed ruby
+# from it (apk / ruby image tag), so a mismatch would otherwise
+# surface as a bundler/runtime error far from the cause.
+RUN expected="$(sed -n '1p' .ruby-version | sed 's/^ruby-//')" \
+    && actual="$(ruby -v | awk '{print $2}')" \
+    && [ -n "$expected" ] && [ "$expected" = "$actual" ] \
+    || { echo "ruby version mismatch: .ruby-version wants '$expected', image has '$actual'" >&2; exit 1; }
 RUN bundle config set --local path "$BUNDLE_PATH" \
     && bundle config set --local without 'development test' \
     && bundle install --jobs 4 \

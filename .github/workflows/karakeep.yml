@@ -39,7 +39,7 @@
 # Tue + Fri 04:23 and pocketid's Wed + Sat 04:29; builds only on
 # a new upstream tag). workflow_dispatch takes an explicit version
 # for manual builds, pins, and rollbacks, and a monolith version
-# (default 2.12.0 — independent of the karakeep tag).
+# (empty = latest from crates.io — independent of the karakeep tag).
 # Upstream tags carry a v prefix (vX.Y.Z); the image tag keeps it:
 # ghcr.io/androoideka/karakeep-riscv64:vX.Y.Z.
 name: karakeep
@@ -54,7 +54,7 @@ on:
         required: false
         default: ''
       monolith:
-        description: 'Monolith version (X.Y.Z). Empty = 2.12.0.'
+        description: 'Monolith version (X.Y.Z). Empty = latest from crates.io.'
         required: false
         default: ''
 
@@ -98,7 +98,16 @@ jobs:
             echo "::error::could not resolve karakeep tag (got '$TAG')" >&2
             exit 1
           fi
-          MONOLITH="${INPUT_MONOLITH:-2.12.0}"
+          if [ -n "$INPUT_MONOLITH" ]; then
+            MONOLITH="$INPUT_MONOLITH"
+          else
+            # Latest stable monolith from crates.io (UA required:
+            # the API 403s without one). Fail loudly on a bad
+            # response rather than falling back to a stale pin.
+            MONOLITH="$(curl -fsSL -A 'vf2-ci' \
+              https://crates.io/api/v1/crates/monolith \
+              | python3 -c 'import json,sys; d=json.load(sys.stdin)["crate"]; print(d.get("max_stable_version") or d.get("max_version") or "")')"
+          fi
           if ! [[ "$MONOLITH" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::invalid monolith version (got '$MONOLITH')" >&2
             exit 1

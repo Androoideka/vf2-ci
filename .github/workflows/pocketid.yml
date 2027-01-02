@@ -13,8 +13,8 @@
 #
 # Frontend/backend steps mirror upstream docker/Dockerfile and
 # .goreleaser.yaml (vp install + vp -C frontend run build, which
-# writes backend/frontend/dist by default; golang:1.27.5-alpine
-# per backend/go.mod; -tags nomsgpack + -w -s as of 3.6.0). The
+# writes backend/frontend/dist by default; the Go image is
+# golang:<go.mod version>-alpine, derived at build time; -tags nomsgpack + -w -s as of 3.6.0). The
 # vite-plus image is read from upstream's Dockerfile, not pinned
 # here, since it tracks upstream's pnpm catalog. The version ldflag targets
 # backend/internal/version.Current (upstream's current symbol;
@@ -143,9 +143,17 @@ jobs:
           VERSION: ${{ needs.resolve.outputs.version }}
         run: |
           set -u
+          # Go toolchain from upstream's go.mod, not pinned here: a
+          # hardcoded image goes stale the moment upstream bumps go.
+          GO_VERSION="$(awk '/^go / {print $2; exit}' src/backend/go.mod)"
+          if ! [[ "$GO_VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::could not find Go version in src/backend/go.mod (got '$GO_VERSION')" >&2
+            exit 1
+          fi
+          echo "go toolchain: golang:$GO_VERSION-alpine"
           docker run --rm -v "$PWD/src:/build" -w /build/backend/cmd \
             -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH=riscv64 -e VERSION="$VERSION" \
-            docker.io/library/golang:1.27.5-alpine \
+            "docker.io/library/golang:$GO_VERSION-alpine" \
             sh -c 'go build -tags nomsgpack -trimpath -ldflags="-w -s -X github.com/pocket-id/pocket-id/backend/internal/version.Current=$VERSION -buildid=$VERSION" -o /build/pocket-id .'
           [ -x src/pocket-id ] || {
             echo "::error::go build produced no src/pocket-id" >&2

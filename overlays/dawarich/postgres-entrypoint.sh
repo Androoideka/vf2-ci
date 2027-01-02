@@ -42,7 +42,15 @@ if [ "$(id -u)" = "0" ] && [ ! -f "$PGDATA/PG_VERSION" ]; then
         -c "ALTER USER \"$POSTGRES_USER\" WITH PASSWORD '$POSTGRES_PASSWORD';"
     fi
     if [ -n "$POSTGRES_DB" ] && [ "$POSTGRES_DB" != "$POSTGRES_USER" ]; then
-      gosu postgres createdb --username "$POSTGRES_USER" "$POSTGRES_DB" 2>/dev/null || true
+      # Check first, then create loudly: a failed createdb must
+      # abort the first boot (set -e), not be swallowed and surface
+      # later as a missing database in the app entrypoint.
+      db_exists="$(gosu postgres psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" \
+        --dbname template1 --set db="$POSTGRES_DB" -tA \
+        -c "SELECT 1 FROM pg_database WHERE datname = :'db';")"
+      if [ "$db_exists" != "1" ]; then
+        gosu postgres createdb --username "$POSTGRES_USER" "$POSTGRES_DB"
+      fi
     fi
     gosu postgres pg_ctl -D "$PGDATA" -m fast -w stop
   fi
