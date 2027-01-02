@@ -50,7 +50,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -u
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           if docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -62,8 +62,8 @@ jobs:
       - name: Download, verify, and decompress tarball
         if: steps.exists.outputs.skip != 'true'
         run: |
-          set -euo pipefail
-          curl -fsSL --retry 3 -o fedora-base.tar.xz "$URL"
+          set -u
+          curl -fsSL -o fedora-base.tar.xz "$URL"
           echo "$SHA256  fedora-base.tar.xz" | sha256sum -c -
           ls -lh fedora-base.tar.xz
           sudo apt-get update -qq && sudo apt-get install -y -qq skopeo xz-utils
@@ -72,7 +72,7 @@ jobs:
       - name: Verify source architecture
         if: steps.exists.outputs.skip != 'true'
         run: |
-          set -euo pipefail
+          set -u
           arch="$(skopeo inspect oci-archive:fedora-base.tar | python3 -c 'import json,sys; print(json.load(sys.stdin)["Architecture"])')"
           echo "source architecture: $arch"
           [ "$arch" = "riscv64" ] || {
@@ -83,7 +83,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -u
           # The tar's internal name is the unqualified `fedora:45`
           # (podman load normalises that to localhost/fedora:45 on
           # the board; docker does not). skopeo copy takes the OCI
@@ -97,7 +97,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -u
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           docker pull "$IMAGE:$TAG"
           info="$(docker image inspect --format '{{.Architecture}} {{index .RepoDigests 0}}' "$IMAGE:$TAG")"

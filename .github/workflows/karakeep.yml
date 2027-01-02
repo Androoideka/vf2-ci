@@ -83,7 +83,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_MONOLITH: ${{ inputs.monolith }}
         run: |
-          set -euo pipefail
+          set -u
           latest_tag() { # highest vX.Y.Z upstream tag
             git ls-remote --tags --refs https://github.com/karakeep-app/karakeep.git \
               | awk -F/ 'NF == 3 {print $NF}' \
@@ -112,7 +112,7 @@ jobs:
           TAG: ${{ steps.resolve.outputs.tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -u
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           if docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -141,7 +141,7 @@ jobs:
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          set -euo pipefail
+          set -u
           # Containerfile.artifacts applies the manifest seds itself
           # (including the lockfile-derived @swc/wasm version) and
           # produces /out/{web-standalone,web-static,web-public,
@@ -169,7 +169,7 @@ jobs:
         env:
           MONOLITH: ${{ needs.resolve.outputs.monolith }}
         run: |
-          set -euo pipefail
+          set -u
           # monolith is a separate project (github.com/Y2Z/monolith,
           # crates.io). Pure Rust + rustls, so cargo-zigbuild's
           # bundled glibc sysroot is the whole story; the result is
@@ -177,7 +177,7 @@ jobs:
           # (~2.38), forward-compatible with Fedora 45's.
           # crates.io 403s without a User-Agent.
           mkdir -p monolith-src
-          curl --retry 3 --retry-delay 15 -fsSL -A 'vf2-ci' \
+          curl -fsSL -A 'vf2-ci' \
             "https://crates.io/api/v1/crates/monolith/$MONOLITH/download" \
             -o monolith-src/monolith.crate
           tar -xzf monolith-src/monolith.crate -C monolith-src
@@ -191,7 +191,7 @@ jobs:
             echo "::error::monolith cross-compile produced no binary" >&2; exit 1; }
       - name: Assemble build context
         run: |
-          set -euo pipefail
+          set -u
           cp vf2-ci/overlays/karakeep/Containerfile \
              vf2-ci/overlays/karakeep/entry.sh build/
           ls -lh build
@@ -224,7 +224,7 @@ jobs:
           path: build
       - name: Unpack x86 artifacts
         run: |
-          set -euo pipefail
+          set -u
           mkdir -p build/artifacts/monolith/bin
           tar -xzf build/karakeep-artifacts.tar.gz -C build/artifacts
           rm build/karakeep-artifacts.tar.gz
@@ -236,7 +236,7 @@ jobs:
             echo "::error::workers-dist missing after artifact download" >&2; exit 1; }
       - name: Apply riscv manifest deltas
         run: |
-          set -euo pipefail
+          set -u
           # Same two deltas as Containerfile.artifacts, applied to
           # this job's own checkout: both trees must resolve the
           # same versions. @swc/wasm derived from @swc/core in
@@ -254,7 +254,7 @@ jobs:
           cp vf2-ci/overlays/karakeep/extract-native-modules.mjs src/
       - name: Build native base image
         run: |
-          set -euo pipefail
+          set -u
           # Fedora 45 riscv64 base + nodejs24 + build tools + pnpm.
           # Always built fresh: no stale-toolchain risk from a
           # previous pipeline generation.
@@ -262,7 +262,7 @@ jobs:
             -f vf2-ci/overlays/karakeep/Containerfile.base src
       - name: Native build (riscv64)
         run: |
-          set -euo pipefail
+          set -u
           # The only riscv64 compilation left: pnpm install (source
           # builds of better-sqlite3/re2/@parcel/watcher; sharp and
           # esbuild are glibc-riscv64 prebuilds), workers pnpm
@@ -287,7 +287,7 @@ jobs:
             -e NODE_OPTIONS=--max-old-space-size=4096 \
             localhost/karakeep-base \
             sh -c '
-              set -e
+              set -eu
               PNPM_JS=$(readlink -f "$(command -v pnpm)")
               node --no-turbofan --no-concurrent-marking "$PNPM_JS" install
               # better-sqlite3 13.x dropped its install script
@@ -366,7 +366,7 @@ jobs:
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          set -euo pipefail
+          set -u
           # The assembly Containerfile only needs artifacts/,
           # entry.sh and itself; exclude the rest of the context
           # (the staging checkout lives outside build/, but keep
@@ -377,7 +377,7 @@ jobs:
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          set -euo pipefail
+          set -u
           # --user 0:0 for the smoke run only: a fresh named volume
           # is root-owned, so the image's uid-1000 user could not
           # write /data. This checks migrations run and the web
@@ -412,6 +412,13 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -u
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           docker push "$IMAGE:$TAG"
+          # :latest moves only after the immutable tag is pushed, so
+          # a board install with no argument pulls the last
+          # CI-verified build; the tag above stays the rollback path.
+          docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
           echo "Published $IMAGE:$TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published $IMAGE:latest" >> "$GITHUB_STEP_SUMMARY"

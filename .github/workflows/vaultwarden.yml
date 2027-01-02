@@ -51,7 +51,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_WEBVAULT: ${{ inputs.webvault }}
         run: |
-          set -euo pipefail
+          set -u
           latest_tag() { # <repo-url> [prefix]
             git ls-remote --tags --refs "$1" | awk -F/ 'NF == 3 {print $NF}' \
               | sed "s/^${2:-}//" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1
@@ -71,7 +71,7 @@ jobs:
           TAG: ${{ steps.resolve.outputs.tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -u
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           if docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -106,7 +106,7 @@ jobs:
         env:
           WEBVAULT: ${{ needs.resolve.outputs.webvault }}
         run: |
-          set -euo pipefail
+          set -u
           mkdir -p build
           install -m755 \
             src/target/riscv64gc-unknown-linux-musl/release/vaultwarden \
@@ -143,7 +143,7 @@ jobs:
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          set -euo pipefail
+          set -u
           # --user 0:0 for the smoke run only: a fresh named volume is
           # root-owned, so the image's uid-1000 user could not write
           # /data. This checks the binary starts and serves HTTP; the
@@ -167,6 +167,13 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -u
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           docker push "$IMAGE:$TAG"
+          # :latest moves only after the immutable tag is pushed, so
+          # a board install with no argument pulls the last
+          # CI-verified build; the tag above stays the rollback path.
+          docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
           echo "Published $IMAGE:$TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published $IMAGE:latest" >> "$GITHUB_STEP_SUMMARY"

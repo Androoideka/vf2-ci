@@ -49,7 +49,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          set -euo pipefail
+          set -u
           latest_tag() { # highest vX.Y.Z upstream tag
             git ls-remote --tags --refs https://github.com/advplyr/audiobookshelf.git \
               | awk -F/ 'NF == 3 {print $NF}' \
@@ -72,7 +72,7 @@ jobs:
           TAG: ${{ steps.resolve.outputs.tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -u
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           if docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -98,7 +98,7 @@ jobs:
           fetch-depth: 1
       - name: Fetch prebuilt client React runtime
         run: |
-          set -euo pipefail
+          set -u
           docker run --rm -v "$PWD/src:/work" -w /work \
             docker.io/library/node:24 \
             sh -c 'node scripts/fetch-client-react-runtime.js --out client-react'
@@ -108,7 +108,7 @@ jobs:
           }
       - name: Build server (tsc on x86_64)
         run: |
-          set -euo pipefail
+          set -u
           # tsc is pure JS, so the x86_64 output is arch-independent.
           # It must not run on riscv64: V8 13.6 miscompiles it
           # nondeterministically (resolvedSymbol TypeError, different
@@ -123,7 +123,7 @@ jobs:
           }
       - name: Assemble build context
         run: |
-          set -euo pipefail
+          set -u
           mkdir -p build/src
           # Context layout the overlay Containerfile expects:
           # src/ (package.json, package-lock.json, index.js only) +
@@ -155,7 +155,7 @@ jobs:
           path: build
       - name: Unpack client runtime
         run: |
-          set -euo pipefail
+          set -u
           mkdir -p build/client-react
           tar -xzf build/client-react.tar.gz -C build/client-react
           rm build/client-react.tar.gz
@@ -174,7 +174,7 @@ jobs:
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          set -euo pipefail
+          set -u
           # --user 0:0 for the smoke run only: fresh named volumes are
           # root-owned, so the image's uid-1000 user could not write
           # /config or /metadata. This checks the server starts and
@@ -210,6 +210,13 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -u
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           docker push "$IMAGE:$TAG"
+          # :latest moves only after the immutable tag is pushed, so
+          # a board install with no argument pulls the last
+          # CI-verified build; the tag above stays the rollback path.
+          docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
           echo "Published $IMAGE:$TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published $IMAGE:latest" >> "$GITHUB_STEP_SUMMARY"

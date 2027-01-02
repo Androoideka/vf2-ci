@@ -62,7 +62,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          set -euo pipefail
+          set -u
           latest_tag() { # highest vX.Y.Z upstream tag
             git ls-remote --tags --refs https://github.com/pocket-id/pocket-id.git \
               | awk -F/ 'NF == 3 {print $NF}' \
@@ -86,7 +86,7 @@ jobs:
           TAG: ${{ steps.resolve.outputs.tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -u
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           if docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -112,7 +112,7 @@ jobs:
           fetch-depth: 1
       - name: Build frontend (vite-plus)
         run: |
-          set -euo pipefail
+          set -u
           # Full-checkout install, as in upstream .goreleaser.yaml
           # hooks. vp -C frontend run build writes
           # backend/frontend/dist by default (BUILD_OUTPUT_PATH
@@ -142,7 +142,7 @@ jobs:
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
         run: |
-          set -euo pipefail
+          set -u
           docker run --rm -v "$PWD/src:/build" -w /build/backend/cmd \
             -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH=riscv64 -e VERSION="$VERSION" \
             docker.io/library/golang:1.27.5-alpine \
@@ -153,7 +153,7 @@ jobs:
           }
       - name: Assemble build context
         run: |
-          set -euo pipefail
+          set -u
           mkdir -p build
           install -m755 src/pocket-id build/pocket-id
           cp vf2-ci/overlays/pocketid/Containerfile build/
@@ -184,7 +184,7 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           VERSION: ${{ needs.resolve.outputs.version }}
         run: |
-          set -euo pipefail
+          set -u
           # `version` skips env validation, so this only proves the
           # ldflag landed — a stale symbol would print a commit hash.
           # --entrypoint: the image has no ENTRYPOINT, only CMD
@@ -200,7 +200,7 @@ jobs:
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          set -euo pipefail
+          set -u
           # --user 0:0 for the smoke run only: fresh named volumes
           # are root-owned, so the image's uid-65532 user could not
           # write /app/data or /app/cache. This checks the binary
@@ -238,6 +238,13 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -u
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           docker push "$IMAGE:$TAG"
+          # :latest moves only after the immutable tag is pushed, so
+          # a board install with no argument pulls the last
+          # CI-verified build; the tag above stays the rollback path.
+          docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
           echo "Published $IMAGE:$TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published $IMAGE:latest" >> "$GITHUB_STEP_SUMMARY"

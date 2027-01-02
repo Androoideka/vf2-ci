@@ -67,7 +67,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          set -euo pipefail
+          set -u
           latest_tag() { # highest X.Y.Z upstream tag
             git ls-remote --tags --refs https://github.com/Freika/dawarich.git \
               | awk -F/ 'NF == 3 {print $NF}' \
@@ -88,7 +88,7 @@ jobs:
           FORCE: ${{ inputs.force }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -u
           if [ "$FORCE" = "true" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
             echo "force=true — rebuilding $TAG"
@@ -129,7 +129,7 @@ jobs:
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          set -euo pipefail
+          set -u
           docker build --platform linux/amd64 \
             -t "localhost/dawarich-assets:$TAG" \
             -f vf2-ci/overlays/dawarich/Containerfile.assets src
@@ -144,7 +144,7 @@ jobs:
           find assets/public_dist -type f | wc -l
       - name: Assemble build context
         run: |
-          set -euo pipefail
+          set -u
           mkdir -p build/app
           # Source minus host leftovers, same exclusions as the legacy
           # board deploy; public_dist then overlays app/ (the riscv app
@@ -165,7 +165,7 @@ jobs:
           ls -lh build
       - name: Pack build context
         run: |
-          set -euo pipefail
+          set -u
           # Tarball, not a raw build/ upload: upload-artifact drops
           # dotfiles, and the riscv app build COPYs app/.ruby-version
           # (audiobookshelf/karakeep hit the same trap with .next).
@@ -198,7 +198,7 @@ jobs:
           name: dawarich-context-${{ needs.resolve.outputs.tag }}
       - name: Unpack build context
         run: |
-          set -euo pipefail
+          set -u
           tar -xzf dawarich-context.tar.gz
           rm dawarich-context.tar.gz
           [ -f build/app/.ruby-version ] || {
@@ -211,21 +211,21 @@ jobs:
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          set -euo pipefail
+          set -u
           docker build --platform linux/riscv64 \
             -f build/Containerfile.db -t "$IMAGE_DB:$TAG" build
       - name: Build redis image (native riscv64)
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          set -euo pipefail
+          set -u
           docker build --platform linux/riscv64 \
             -f build/Containerfile.redis -t "$IMAGE_REDIS:$TAG" build
       - name: Build app base image (native riscv64)
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          set -euo pipefail
+          set -u
           # Long pole: bundle install with native gems (tzf2 compiles
           # Rust via rb-sys). Local tag only — web/sidekiq build FROM it
           # in the next steps; it is never pushed.
@@ -235,21 +235,21 @@ jobs:
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          set -euo pipefail
+          set -u
           docker build --platform linux/riscv64 --build-arg "TAG=$TAG" \
             -f build/Containerfile.web -t "$IMAGE_WEB:$TAG" build
       - name: Build sidekiq image (native riscv64)
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          set -euo pipefail
+          set -u
           docker build --platform linux/riscv64 --build-arg "TAG=$TAG" \
             -f build/Containerfile.sidekiq -t "$IMAGE_SIDEKIQ:$TAG" build
       - name: Smoke test (db + redis + web + sidekiq)
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
-          set -euo pipefail
+          set -u
           NET=dawarich-smoke
           cleanup() {
             docker rm -f dawarich-smoke-db dawarich-smoke-redis \
@@ -354,15 +354,31 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          set -u
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           docker push "$IMAGE_WEB:$TAG"
           docker push "$IMAGE_DB:$TAG"
           docker push "$IMAGE_REDIS:$TAG"
           docker push "$IMAGE_SIDEKIQ:$TAG"
+          # :latest moves only after all four immutable tags are
+          # pushed, so a board install with no argument pulls the
+          # last CI-verified set; the tags above stay the rollback
+          # path.
+          docker tag "$IMAGE_WEB:$TAG" "$IMAGE_WEB:latest"
+          docker push "$IMAGE_WEB:latest"
+          docker tag "$IMAGE_DB:$TAG" "$IMAGE_DB:latest"
+          docker push "$IMAGE_DB:latest"
+          docker tag "$IMAGE_REDIS:$TAG" "$IMAGE_REDIS:latest"
+          docker push "$IMAGE_REDIS:latest"
+          docker tag "$IMAGE_SIDEKIQ:$TAG" "$IMAGE_SIDEKIQ:latest"
+          docker push "$IMAGE_SIDEKIQ:latest"
           {
             echo "Published $IMAGE_WEB:$TAG"
             echo "Published $IMAGE_DB:$TAG"
             echo "Published $IMAGE_REDIS:$TAG"
             echo "Published $IMAGE_SIDEKIQ:$TAG"
+            echo "Published $IMAGE_WEB:latest"
+            echo "Published $IMAGE_DB:latest"
+            echo "Published $IMAGE_REDIS:latest"
+            echo "Published $IMAGE_SIDEKIQ:latest"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -41,7 +41,7 @@ WORKDIR $APP_PATH
 COPY app/Gemfile app/Gemfile.lock app/.ruby-version ./
 RUN bundle config set --local path "$BUNDLE_PATH" \
     && bundle config set --local without 'development test' \
-    && bundle install --jobs 2 --retry 3 \
+    && bundle install --jobs 2 \
     && rm -rf "$BUNDLE_PATH"/ruby/*/cache/*.gem \
        "$BUNDLE_PATH"/ruby/*/gems/*/ext/*/.rb-sys \
        "$BUNDLE_PATH"/ruby/*/gems/*/ext/*/target
@@ -50,7 +50,7 @@ COPY app/ ./
 # The COPY above overwrote Gemfile.lock with upstream's, losing the
 # riscv64-linux-musl platform the first install added. Re-install
 # (gems are already present, so this only updates the lockfile),
-RUN bundle install --jobs 2 --retry 3
+RUN bundle install --jobs 2
 RUN mkdir -p tmp/pids tmp/cache tmp/sockets \
     && chmod -R 777 tmp
 

@@ -36,7 +36,7 @@ WORKDIR $APP_PATH
 COPY Gemfile Gemfile.lock .ruby-version ./
 RUN bundle config set --local path "$BUNDLE_PATH" \
     && bundle config set --local without 'development test' \
-    && bundle install --jobs 4 --retry 3 \
+    && bundle install --jobs 4 \
     && rm -rf "$BUNDLE_PATH"/ruby/*/cache/*.gem
 
 COPY package.json package-lock.json ./
